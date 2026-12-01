@@ -43,12 +43,10 @@ with no terrain-height or new portable/projected capability promise.
 
 ## Resource receipt
 
-The successful native CLI run used the existing local Injalak orthophoto
-(`image_data/inj/injalak_orth.tif`, original SHA-256
-`e9188f2115602b3e09add329ddbc0e8fb7944b634d921c987068abc1d39cf577`).
+The successful native CLI run used an existing local orthophoto that is not
+in the repository.
 Preparation outside measurement normalized 7683×8192 to 8192² RGBA at the same
-EPSG:4326 extent and added a central 1024² zero-alpha hole. Prepared-input hash:
-`5cafc0ef1ec02ec7abd007b191baf5161ed0d5023951235e57104555612c5c39`.
+EPSG:4326 extent and added a central 1024² zero-alpha hole.
 
 At z9–14, two requested/resolved workers and `GDAL_CACHEMAX=64` MiB:
 
