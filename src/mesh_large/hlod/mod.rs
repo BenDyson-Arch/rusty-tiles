@@ -2879,7 +2879,10 @@ fn build_tile(
         Some((union, (at, labels))) => {
             let mut union = recovery::LabelUnion::clone(union);
             union.add(labels);
-            union.dropped(at, positions.decoded.iter().map(|&p| recovery::canon(p)))
+            union.dropped(
+                at,
+                recovery::surface_points(&positions.decoded, &tile.triangles),
+            )
         }
         None => built.topology.dropped_components,
     };

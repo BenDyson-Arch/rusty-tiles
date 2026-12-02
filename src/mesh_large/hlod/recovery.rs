@@ -205,10 +205,13 @@ pub(crate) fn label_inputs(
             }
             continue;
         }
-        // Tile-local components by canonical point.
+        // Tile-local components as the validator recounts them: by the delivered canonical
+        // point (a coarse tile's snapped interior vertices may meet), over faces on three
+        // distinct such points. A face with a repeated corner is no surface there (a leaf
+        // publishes the source's degenerate triangles), so it joins and holds nothing.
         let mut index: HashMap<Canon, usize> = HashMap::new();
         let ids: Vec<usize> = c
-            .positions
+            .delivered_positions()
             .iter()
             .map(|&p| {
                 let n = index.len();
@@ -223,18 +226,22 @@ pub(crate) fn label_inputs(
             }
             a
         }
-        for t in &c.triangles {
-            let [a, b, d] = t.map(|v| ids[v as usize]);
+        let faces: Vec<[usize; 3]> = c
+            .triangles
+            .iter()
+            .map(|t| t.map(|v| ids[v as usize]))
+            .filter(|&[a, b, d]| a != b && b != d && a != d)
+            .collect();
+        for &[a, b, d] in &faces {
             for (x, y) in [(a, b), (b, d)] {
                 let (x, y) = (find(&mut parent, x), find(&mut parent, y));
                 parent[x.max(y)] = x.min(y);
             }
         }
-        // Only points a face references belong to a component.
         let mut used = vec![false; index.len()];
-        for t in &c.triangles {
-            for &v in t {
-                used[ids[v as usize]] = true;
+        for f in &faces {
+            for &v in f {
+                used[v] = true;
             }
         }
         let mut dense: HashMap<usize, Label> = HashMap::new();
@@ -244,10 +251,10 @@ pub(crate) fn label_inputs(
             .flat_map(|r| [r.a, r.b])
             .map(|k| k.map(|b| if f32::from_bits(b) == 0. { 0 } else { b }))
             .collect();
-        // In vertex order (deterministic), each point once.
-        let mut seen = vec![false; index.len()];
+        // In vertex order (deterministic). Labels are found at construction points (what a
+        // stand-in or root built over this tile holds); a tile's points are unique.
         for (&p, &i) in c.positions.iter().zip(&ids) {
-            if !used[i] || std::mem::replace(&mut seen[i], true) {
+            if !used[i] {
                 continue;
             }
             let k = &canon(p);
@@ -270,6 +277,19 @@ pub(crate) fn label_inputs(
     }
     report.joins.sort_unstable();
     (at, report)
+}
+
+/// The canonical points of the faces on three distinct canonical points: what the validator
+/// recounts drops against (a face with a repeated corner is no surface there).
+pub(crate) fn surface_points<'a>(
+    positions: &'a [[f32; 3]],
+    triangles: &'a [[u32; 3]],
+) -> impl Iterator<Item = Canon> + 'a {
+    triangles
+        .iter()
+        .map(|t| t.map(|v| canon(positions[v as usize])))
+        .filter(|[a, b, d]| a != b && b != d && a != d)
+        .flatten()
 }
 
 /// The walk's union of frontier labels (`Labels::created` and `joins` of every v2 job).
@@ -343,7 +363,91 @@ impl LabelUnion {
 
 #[cfg(test)]
 mod tests {
+    use super::super::store::SourcePrimitive;
     use super::*;
+    /// A frontier tile at rank `first` holding `positions` and `triangles`, no interface.
+    fn tile(first: u64, positions: Vec<[f32; 3]>, triangles: Vec<[u32; 3]>) -> TileGeometry {
+        TileGeometry {
+            key: key(first, first + 1),
+            ells: vec![0; positions.len()],
+            representative: vec![0; triangles.len()],
+            positions,
+            triangles,
+            primitives: vec![SourcePrimitive {
+                node: 0,
+                mesh: 0,
+                primitive: 0,
+                expanded_ordinal: 0,
+                material: u32::MAX,
+            }],
+            interface: Vec::new(),
+            geometric_error: 0.,
+            published_error: 0.,
+            surface_error: 0.,
+            decoded_override: Vec::new(),
+            texture: Default::default(),
+            lease: None,
+        }
+    }
+    /// Root recovery v2 counts drops as the validator recounts them: a face with a repeated
+    /// delivered corner is no surface there, so it joins no components and holds no point.
+    /// Two triangles joined only by such a face are two components, not one.
+    #[test]
+    fn a_face_with_a_repeated_corner_joins_no_frontier_components() {
+        let positions = vec![
+            [0., 0., 0.],
+            [1., 0., 0.],
+            [0., 0., 1.],
+            [5., 0., 0.],
+            [6., 0., 0.],
+            [5., 0., 1.],
+            [9., 0., 0.],
+        ];
+        // A needle [0, 0, 3] joins the triangles; [6, 6, 6] holds an otherwise unused point.
+        let triangles = vec![[0, 2, 1], [3, 5, 4], [0, 0, 3], [6, 6, 6]];
+        let (at, labels) = label_inputs(&[tile(0, positions.clone(), triangles.clone())], &[]);
+        assert_eq!(labels.created.len(), 2, "{labels:?}");
+        assert_ne!(at[&canon(positions[0])], at[&canon(positions[3])]);
+        assert!(!at.contains_key(&canon(positions[6])));
+        let mut union = LabelUnion::default();
+        union.add(&labels);
+        // A root keeping only the needle's points keeps no surface of either.
+        assert_eq!(
+            union.dropped(&at, surface_points(&positions, &[[0, 0, 3]])),
+            2
+        );
+        assert_eq!(
+            union.dropped(&at, surface_points(&positions, &[[0, 2, 1]])),
+            1
+        );
+        // A coarse frontier tile's delivered (snapped) positions decide. P [0, 3, 4] and
+        // Q [1, 5, 6] share a delivered point once vertex 1 is delivered onto vertex 0, which
+        // also leaves L [0, 1, 2] a repeated-corner face; R [2, 7, 8] touches only L. The
+        // validator counts P+Q and R: construction points would give one component (L joins
+        // all), and dropping L without the shared delivered point three.
+        let positions = vec![
+            [0., 0., 0.],
+            [0.001, 0., 0.],
+            [0., 0., 2.],
+            [-1., 0., 0.],
+            [0., 0., -1.],
+            [1., 0., 0.],
+            [1., 0., 1.],
+            [1., 0., 2.],
+            [0., 0., 3.],
+        ];
+        let mut snapped = tile(
+            0,
+            positions.clone(),
+            vec![[0, 3, 4], [1, 5, 6], [0, 1, 2], [2, 7, 8]],
+        );
+        snapped.decoded_override = positions.clone();
+        snapped.decoded_override[1] = positions[0];
+        let (at, labels) = label_inputs(&[snapped], &[]);
+        assert_eq!(labels.created.len(), 2, "{labels:?}");
+        assert_eq!(at[&canon(positions[0])], at[&canon(positions[1])]);
+        assert_ne!(at[&canon(positions[0])], at[&canon(positions[2])]);
+    }
     fn key(first: u64, end: u64) -> TileKey {
         TileKey {
             first,

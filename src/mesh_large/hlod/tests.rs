@@ -7719,3 +7719,48 @@ fn folds_from_a_stand_in_are_declared_as_admitted_here() {
     assert_eq!(declared_stage(0, false, 5), 0);
     assert_eq!(declared_stage(1, false, 5), 1);
 }
+
+/// Root recovery v2 declares the drops the validator recounts, whose components join only
+/// through faces on three distinct points. Tiny islands above a grid are each joined to it
+/// by a degenerate source triangle (a needle with a repeated corner), which leaves publish.
+/// With a stall at depth 3 the recovered root drops the islands; the producer counted each
+/// with the grid through its needle and declared one drop fewer than the validator recounts.
+#[test]
+fn root_recovery_v2_counts_islands_beside_degenerate_needles_apart() {
+    let work = tempfile::tempdir().unwrap();
+    let mut source = grid(
+        (64, 64),
+        (0., 100.),
+        (0., 100.),
+        &|_, _| 0.,
+        [0.4, 0.5, 0.3, 1.],
+    );
+    let w = 65u32;
+    for i in (2..64).step_by(6) {
+        for j in (2..64).step_by(6) {
+            let g = i * w + j;
+            let p = source.positions[g as usize];
+            let base = source.positions.len() as u32;
+            source.positions.push([p[0] + 0.1, 0.01, p[2] + 0.1]);
+            source.positions.push([p[0] + 0.15, 0.01, p[2] + 0.1]);
+            source.positions.push([p[0] + 0.1, 0.01, p[2] + 0.15]);
+            source.indices.extend([base, base + 2, base + 1]);
+            source.indices.extend([g, g, base]);
+        }
+    }
+    let input = write_gltf(&work.path().join("src"), &[source]);
+    let run = Run {
+        leaf_triangles: 64,
+        cap: 100,
+        mutation: Mutation::KeepAt(3, false, 0),
+        budget: Some(4 << 30),
+        ..s2_run()
+    };
+    let dir = stage(&input, &work.path().join("needles"), &run).unwrap();
+    let root = rows(&dir.join("proxies.jsonl"))
+        .into_iter()
+        .find(|r| r["depth"] == 0)
+        .expect("v2 builds the root");
+    assert_eq!(root["recovery"]["version"], 2, "{root}");
+    published_and_valid("islands beside needles", &dir, work.path());
+}
