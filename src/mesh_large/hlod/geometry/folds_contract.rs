@@ -293,6 +293,36 @@ mod tests {
         );
     }
 
+    /// An arc whose two edges run opposite ways (the inside flips at its middle vertex)
+    /// licenses its chord neither way, [0, 0]. Its seam owner at a last resort (N1 and up)
+    /// must not take that for a new segment: on develop the ownership exemption admitted a
+    /// face on the chord, which validation refuses (chord direction not witnessed along its
+    /// source arc, allowed 0).
+    #[test]
+    fn an_owned_chord_whose_arc_runs_both_ways_is_refused() {
+        let (mut p, triangles, previous, mut mapping) = chain(&[[1, 0], [0, 1]]);
+        let chord = (key(p[0]).min(key(p[2])), key(p[0]).max(key(p[2])));
+        let parent = [InterfaceRow::new(0, chord.0, chord.1, 0, 1)];
+        let w = p.len() as u32;
+        p.push([1., 0., 5.]);
+        mapping.push(None);
+        let owner = super::super::Policy {
+            least: [chord.0, chord.1].into_iter().collect(),
+            greatest: [chord.0, chord.1].into_iter().collect(),
+            folds: true,
+        };
+        assert!(owner.owns_segment(chord.0, chord.1));
+        let source = Source::for_contraction(&p, &triangles, &parent, &previous, [0, 0], &mapping)
+            .with_policy(owner);
+        assert_eq!(source.edges[&chord], [0, 0]);
+        for face in [[0, 2, w], [2, 0, w]] {
+            assert!(
+                source.violations(&p, &[face]).iter().any(|v| *v),
+                "{face:?}"
+            );
+        }
+    }
+
     #[test]
     fn contraction_path_ignores_internal_child_seams() {
         let (p, triangles, mut previous, mapping) = chain(&[[1, 0]; 3]);

@@ -409,8 +409,11 @@ impl Source {
                 counts[d as usize] += 1;
             }
             let source = self.edges.get(&edge).copied().unwrap_or_default();
-            // N1: a new edge between two shared points this cell owns.
-            let owned = source == [0, 0] && self.policy.owns_segment(edge.0, edge.1);
+            // N1: a new edge between two shared points this cell owns. An edge the source
+            // holds at [0, 0] is not new: it is a required chord whose complete arc licenses
+            // neither direction (its arc edges run opposite ways), so validation would
+            // refuse any face on it (chord direction not witnessed along its source arc).
+            let owned = !self.edges.contains_key(&edge) && self.policy.owns_segment(edge.0, edge.1);
             let boundary =
                 !owned && self.boundary.contains(&edge.0) && self.boundary.contains(&edge.1);
             let unsupported = if boundary && (0..2).any(|d| counts[d] > source[d]) {
