@@ -484,6 +484,7 @@ class Store:
                 elif canonical(b) not in adjacency.get(canonical(a),()):
                     exempt+=1
                     self.db.execute('INSERT OR IGNORE INTO exemptions VALUES (?,?,?,?)',(int(t['id']),a,b,'open-edge-change'))
+        borders.chords_inside(self,tiles,require)
         depths={int(t['id']):t['depth'] for t in tiles}
         mixed=same=0
         for a,b in self.db.execute('SELECT a,b FROM pairs'):

@@ -158,6 +158,87 @@ fn distinct_sides(edge: &CanonicalEdge, direction: usize, surface: &Surface) -> 
                 .all(|e| wedge(a, b, *c, *e) != std::cmp::Ordering::Greater)
     })
 }
+/// The third corners of the faces using `edge` in `direction` (0: lower to higher key),
+/// by multiplicity.
+fn thirds(
+    edge: &CanonicalEdge,
+    direction: usize,
+    surface: &Surface,
+    effort: &Effort,
+) -> Result<BTreeMap<CanonicalPoint, usize>, Error> {
+    effort.charge(surface.faces.len())?;
+    let mut coarse = BTreeMap::<CanonicalPoint, usize>::new();
+    for f in &surface.faces {
+        for j in 0..3 {
+            let (x, y) = (f[j], f[(j + 1) % 3]);
+            if (if direction == 0 { (x, y) } else { (y, x) }) == *edge {
+                *coarse.entry(f[(j + 2) % 3]).or_default() += 1;
+            }
+        }
+    }
+    Ok(coarse)
+}
+fn refusal(tile: i64, (forward, reverse): (u64, u64)) -> Error {
+    bad(
+        "interfaceWinding",
+        &format!(
+            "coarse edge used {forward}/{reverse} times per direction, overlapping without that descendant multiplicity: tile={tile}"
+        ),
+    )
+}
+/// A same-direction multiplicity of a coarse tile's edge that neither its descendant leaves
+/// nor its own border license (`equal_directions`): the edge is new and uncontracted here.
+pub(super) struct Pending {
+    tile: i64,
+    direction: usize,
+    /// The edge's coarse faces (lower to higher key, back), for the refusal.
+    counts: (u64, u64),
+    /// Its faces' third corners in `direction` (`thirds`).
+    coarse: BTreeMap<CanonicalPoint, usize>,
+    /// Some descendant delivers the edge as a chord, and every such arc backs it.
+    backed: bool,
+}
+/// Pending multiplicities by edge, with each tile's last descendant, and the bytes they hold.
+/// Coarse tiles replay in preorder (`COARSE` orders by tile id; a tile's descendants are the
+/// ids in `(tile, last]`), so every descendant's border is derived after the pending edge.
+#[derive(Default)]
+pub(super) struct Deferred {
+    edges: BTreeMap<CanonicalEdge, Vec<(i64, Pending)>>,
+    bytes: usize,
+}
+impl Deferred {
+    fn push(
+        &mut self,
+        edge: CanonicalEdge,
+        last: i64,
+        pending: Pending,
+        limit: usize,
+    ) -> Result<(), Error> {
+        self.bytes = self
+            .bytes
+            .saturating_add(ITEM_BYTES.saturating_mul(pending.coarse.len().saturating_add(1)));
+        if self.bytes > limit {
+            return Err(Error::limit(
+                "interfaceWinding: deferred coarse edge multiplicities exceed the decoded document budget",
+            ));
+        }
+        self.edges.entry(edge).or_default().push((last, pending));
+        Ok(())
+    }
+    /// After the replay: the first tile's multiplicity that no descendant chord backed.
+    pub(super) fn finish(self) -> Result<(), Error> {
+        match self
+            .edges
+            .into_values()
+            .flatten()
+            .filter(|(_, p)| !p.backed)
+            .min_by_key(|(_, p)| p.tile)
+        {
+            Some((_, p)) => Err(refusal(p.tile, p.counts)),
+            None => Ok(()),
+        }
+    }
+}
 /// The seam-owner lookups (`seam_owner`): each is one seek, charged `SEEK_UNITS`. A key's
 /// least and greatest holding leaf are separate queries so each reads one index entry.
 pub(super) const LEAST_HOLDER: &str =
@@ -605,11 +686,18 @@ impl Store {
     /// re-flipped onto the border, a duplicate or a leaning flap is refused, balanced
     /// or not. Coincident faces (n on one corner set, either orientation) need, at
     /// every corner, a descendant coincident source group of at least n faces.
+    ///
+    /// An edge no descendant leaf holds and this tile's border does not contract may be a
+    /// descendant's delivered chord, kept inside this tile: two siblings contract their
+    /// shared arc to one chord and their parent holds both sides. It stands for that
+    /// chord's arc, which the descendant's border derives later in the replay, so its
+    /// refusal is deferred (`Deferred`) to `resolve` at each descendant and `Deferred::finish`.
     pub(super) fn equal_directions(
         &self,
         tile: i64,
         surface: &Surface,
         contracted: &BTreeMap<CanonicalEdge, Vec<CanonicalPoint>>,
+        deferred: &mut Deferred,
         effort: &Effort,
     ) -> Result<(), Error> {
         // Descendant rows are those of tiles in (tile, last]; none without a range.
@@ -628,33 +716,22 @@ impl Store {
                 Some(path) => path.windows(2).map(|w| (w[0], w[1])).collect(),
                 None => vec![*edge],
             };
-            // Descendant faces on every source edge, read in the coarse edge's
-            // lower-to-higher direction and back; the arc may run either way.
             let lower_first = arc[0].0 == edge.0;
-            let mut support = [i64::MAX; 2];
-            for &(x, y) in &arc {
-                effort.charge(super::SEEK_UNITS)?;
-                let (nf, nr) = self.leaf_incidence((tile, last), key(x, y), effort)?;
-                let (with, against) = if x < y { (nf, nr) } else { (nr, nf) };
-                let (forward, reverse) = if lower_first {
-                    (with, against)
-                } else {
-                    (against, with)
-                };
-                support = [support[0].min(forward), support[1].min(reverse)];
-            }
+            let support = self.support((tile, last), &arc, lower_first, effort)?;
             for (direction, n, other) in [(0, e.forward, e.reverse), (1, e.reverse, e.forward)] {
-                if n < 2
-                    || (support[direction] >= n as i64
-                        && self.corresponds(
-                            (tile, last),
-                            edge,
-                            direction,
-                            &arc,
-                            lower_first,
-                            surface,
-                            effort,
-                        )?)
+                if n < 2 {
+                    continue;
+                }
+                if support[direction] >= n as i64
+                    && self.corresponds(
+                        (tile, last),
+                        edge,
+                        direction,
+                        &arc,
+                        lower_first,
+                        &thirds(edge, direction, surface, effort)?,
+                        effort,
+                    )?
                 {
                     continue;
                 }
@@ -662,13 +739,20 @@ impl Store {
                     .charge((n.saturating_mul(n) as usize).saturating_add(surface.faces.len()))?;
                 // A lone reversed face (2/0 across the edge) keeps no other direction.
                 if other == 0 || !distinct_sides(edge, direction, surface) {
-                    return Err(bad(
-                        "interfaceWinding",
-                        &format!(
-                            "coarse edge used {}/{} times per direction, overlapping without that descendant multiplicity: tile={tile}",
-                            e.forward, e.reverse
-                        ),
-                    ));
+                    let counts = (e.forward, e.reverse);
+                    match last {
+                        Some(last) if support == [0, 0] && !contracted.contains_key(edge) => {
+                            let pending = Pending {
+                                tile,
+                                direction,
+                                counts,
+                                coarse: thirds(edge, direction, surface, effort)?,
+                                backed: false,
+                            };
+                            deferred.push(*edge, last, pending, self.decoded_limit)?;
+                        }
+                        _ => return Err(refusal(tile, counts)),
+                    }
                 }
             }
         }
@@ -694,7 +778,8 @@ impl Store {
     }
 
     /// Whether every coarse face using `edge` in `direction` (0: lower to higher
-    /// key) matches its own descendant source face, one to one, on every source edge
+    /// key), counted by third corner in `coarse` (`thirds`), matches its own descendant
+    /// source face, one to one, on every source edge
     /// of `arc`: same direction along the arc, third corner on the same side of the
     /// coarse edge (exact acute wedge), or, on an uncontracted edge (an arc of one
     /// source edge), the same third corner: that source face itself, which a page
@@ -711,21 +796,11 @@ impl Store {
         direction: usize,
         arc: &[(CanonicalPoint, CanonicalPoint)],
         lower_first: bool,
-        surface: &Surface,
+        coarse: &BTreeMap<CanonicalPoint, usize>,
         effort: &Effort,
     ) -> Result<bool, Error> {
         let point = |p: CanonicalPoint| p.map(f32::from_bits);
         let (a, b) = (point(edge.0), point(edge.1));
-        effort.charge(surface.faces.len())?;
-        let mut coarse = BTreeMap::<CanonicalPoint, usize>::new();
-        for f in &surface.faces {
-            for j in 0..3 {
-                let (x, y) = (f[j], f[(j + 1) % 3]);
-                if (if direction == 0 { (x, y) } else { (y, x) }) == *edge {
-                    *coarse.entry(f[(j + 2) % 3]).or_default() += 1;
-                }
-            }
-        }
         let Some(last) = last else {
             return Ok(arc.is_empty());
         };
@@ -797,6 +872,86 @@ impl Store {
             }
         }
         Ok(true)
+    }
+
+    /// The pending multiplicities (`Deferred`) on the chords a descendant tile delivers
+    /// (`contracted`, from its `border`). Each stands for that chord's source arc, exactly as
+    /// the ancestor's own contracted chords do in `equal_directions`: n faces need n
+    /// descendant source faces that way on every edge of the arc, each matched on its own
+    /// side (`corresponds`), counted over the ancestor's descendants. Every arc delivered for
+    /// the chord below the ancestor must back it.
+    pub(super) fn resolve(
+        &self,
+        tile: i64,
+        contracted: &BTreeMap<CanonicalEdge, Vec<CanonicalPoint>>,
+        deferred: &mut Deferred,
+        effort: &Effort,
+    ) -> Result<(), Error> {
+        if deferred.edges.is_empty() {
+            return Ok(());
+        }
+        for (chord, path) in contracted {
+            effort.charge(1)?;
+            let Some(pending) = deferred.edges.get_mut(chord) else {
+                continue;
+            };
+            let arc: Vec<(CanonicalPoint, CanonicalPoint)> =
+                path.windows(2).map(|w| (w[0], w[1])).collect();
+            let lower_first = arc[0].0 == chord.0;
+            for (last, p) in pending.iter_mut() {
+                effort.charge(1)?;
+                if !(p.tile < tile && tile <= *last) {
+                    continue;
+                }
+                let range = (p.tile, Some(*last));
+                let n = if p.direction == 0 {
+                    p.counts.0
+                } else {
+                    p.counts.1
+                };
+                let n = i64::try_from(n).unwrap_or(i64::MAX);
+                if self.support(range, &arc, lower_first, effort)?[p.direction] >= n
+                    && self.corresponds(
+                        range,
+                        chord,
+                        p.direction,
+                        &arc,
+                        lower_first,
+                        &p.coarse,
+                        effort,
+                    )?
+                {
+                    p.backed = true;
+                } else {
+                    return Err(refusal(p.tile, p.counts));
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// The fewest descendant leaf faces on any source edge of `arc`, in the coarse edge's
+    /// lower-to-higher direction and back (`lower_first`: the arc starts at its lower key).
+    fn support(
+        &self,
+        range: (i64, Option<i64>),
+        arc: &[(CanonicalPoint, CanonicalPoint)],
+        lower_first: bool,
+        effort: &Effort,
+    ) -> Result<[i64; 2], Error> {
+        let mut support = [i64::MAX; 2];
+        for &(x, y) in arc {
+            effort.charge(super::SEEK_UNITS)?;
+            let (nf, nr) = self.leaf_incidence(range, key(x, y), effort)?;
+            let (with, against) = if x < y { (nf, nr) } else { (nr, nf) };
+            let (forward, reverse) = if lower_first {
+                (with, against)
+            } else {
+                (against, with)
+            };
+            support = [support[0].min(forward), support[1].min(reverse)];
+        }
+        Ok(support)
     }
 
     /// Descendant leaf faces on a canonical edge, (lower to higher key, back). The seek is
@@ -1354,6 +1509,74 @@ mod tests {
             ]),
             "interfaceWinding",
         );
+    }
+    /// Two same-side pages hanging below source edge P_k P_{k+1}, running like A's sheet
+    /// face on it: with B's sheet face each arc edge is used 3/1 (a nonmanifold book).
+    fn pages(k: usize, depths: &[f64]) -> Vec<[Point; 3]> {
+        let (p, q) = (P[k], P[k + 1]);
+        depths
+            .iter()
+            .map(|&y| [p, q, [(p[0] + q[0]) / 2., y, (p[2] + q[2]) / 2.]])
+            .collect()
+    }
+    /// The book on chord P0 -> P4: pages with the third corners of P1 P2's pages.
+    fn chord_pages(depths: &[f64]) -> Vec<[Point; 3]> {
+        pages(1, depths)
+            .into_iter()
+            .map(|[_, _, c]| [P[0], P[4], c])
+            .collect()
+    }
+    /// root(R) -> A(keeping `keep`, plus `a_extra`) -> A0, A1 (each with its arc edges'
+    /// pages); B(keeping `keep`) -> B0, B1. R is `root` (A and B's union by default).
+    fn book(
+        keep: &[usize],
+        a_extra: Vec<[Point; 3]>,
+        root: Option<Vec<[Point; 3]>>,
+    ) -> Result<(), Error> {
+        let [mut a0, mut a1] = a_leaves();
+        for k in 0..4 {
+            let leaf = if k < 2 { &mut a0 } else { &mut a1 };
+            leaf.extend(pages(k, &[-1., -2.]));
+        }
+        let [b0, b1] = b_leaves();
+        let mut a = a_coarse(keep);
+        a.extend(a_extra);
+        let b = b_coarse(keep);
+        let root = root.unwrap_or_else(|| a.iter().chain(&b).copied().collect());
+        tree(&[
+            (None, 16., Some(root)),
+            (Some(0), 2., Some(a)),
+            (Some(1), 0., Some(a0)),
+            (Some(1), 0., Some(a1)),
+            (Some(0), 2., Some(b)),
+            (Some(4), 0., Some(b0)),
+            (Some(4), 0., Some(b1)),
+        ])
+    }
+    #[test]
+    fn a_delivered_chord_inside_its_parent_stands_for_its_arc() {
+        // A and B contract their shared arc to P0-P4, A keeping the book on it (2 pages
+        // to the source's 2 on each arc edge). Their parent holds the chord inside it,
+        // 3/1 with both sheets, unchanged: the chord stands for the arc its children
+        // delivered it for. On develop this was refused (no leaf holds P0-P4).
+        let exact: Vec<[Point; 3]> = (0..4).flat_map(|k| pages(k, &[-1., -2.])).collect();
+        book(&ALL, exact.clone(), None).unwrap();
+        book(&[0, 4], chord_pages(&[-1., -2.]), None).unwrap();
+        // A third page on the parent's chord has no third source page on any arc edge.
+        let mut a = a_coarse(&[0, 4]);
+        a.extend(chord_pages(&[-1., -2.]));
+        let mut root: Vec<[Point; 3]> = a.iter().chain(&b_coarse(&[0, 4])).copied().collect();
+        root.push([P[0], P[4], pages(2, &[-1.])[0][2]]);
+        refused(
+            book(&[0, 4], chord_pages(&[-1., -2.]), Some(root)),
+            "interfaceWinding",
+        );
+        // A chord no descendant delivers is not a chord: with A and B exact, a parent that
+        // contracts the arc inside itself keeps a book no leaf holds.
+        let mut inside = a_coarse(&[0, 4]);
+        inside.extend(chord_pages(&[-1., -2.]));
+        inside.extend(b_coarse(&[0, 4]));
+        refused(book(&ALL, exact, Some(inside)), "interfaceWinding");
     }
     #[test]
     fn contraction_beyond_g_over_8_is_refused() {

@@ -3083,6 +3083,8 @@ impl Store {
             replay::Lookahead::new(self, &self.pool, ahead_rows.as_mut(), (1, 2), effort, true);
         let mut rows = query.query([]).map_err(sql)?;
         let mut current: Option<(i64, Surface)> = None;
+        // Edge multiplicities resolved by a descendant's delivered chord (`borders::Deferred`).
+        let mut deferred = borders::Deferred::default();
         loop {
             let row = rows.next().map_err(sql)?;
             let tile: Option<i64> = row.map(|r| r.get(0)).transpose().map_err(sql)?;
@@ -3138,8 +3140,9 @@ impl Store {
                             &format!("stage 0 declares folds without a declared fold stage below: tile={tile}"),
                         ));
                     }
+                    self.resolve(tile, &contracted, &mut deferred, effort)?;
                     if !(stage >= 2 || (stored > 0 && below)) {
-                        self.equal_directions(tile, &surface, &contracted, effort)?;
+                        self.equal_directions(tile, &surface, &contracted, &mut deferred, effort)?;
                     }
                     self.seam_owner(tile, &surface, &contracted, &shared, effort)?;
                     self.coarse_normals(tile, &surface, &mut census.coarse_normals, effort)?;
@@ -3168,7 +3171,7 @@ impl Store {
                 None => current = Some((tile, surface)),
             }
         }
-        Ok(())
+        deferred.finish()
     }
 }
 
