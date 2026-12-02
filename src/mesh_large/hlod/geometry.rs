@@ -14,6 +14,7 @@ pub(crate) mod folds;
 pub(crate) mod locations;
 pub(crate) mod measurement;
 pub(crate) mod p1;
+pub(crate) mod quick;
 mod relief;
 mod sheets;
 mod topology;

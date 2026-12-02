@@ -509,6 +509,9 @@ pub(crate) struct Declarations {
     pub dropped: u64,
     pub last_resort: Option<(u8, u64)>,
     pub recovery: bool,
+    /// A quick coarse tile (`--coarseMode quick`): its surface triangle count (skirt
+    /// faces follow) and declared skirt length.
+    pub quick: Option<(u32, f64)>,
 }
 
 /// Encode `tile` (its `locked` vertices on the outer interface) at its tile depth, at
@@ -572,187 +575,203 @@ pub(crate) fn encode(
     let mut nodes = Vec::new();
     let mut meshes = Vec::new();
     let mut materials_json = Vec::new();
-    for (index, out) in outs.into_iter().enumerate() {
-        // (tile face, group, group face) in tile face order.
-        let mut faces: Vec<(usize, usize, usize)> = out
-            .groups
-            .iter()
-            .enumerate()
-            .flat_map(|(g, group)| {
-                group
-                    .faces
-                    .iter()
-                    .enumerate()
-                    .map(move |(gf, &f)| (f, g, gf))
-            })
-            .collect();
-        faces.sort_unstable();
-        let mut material = out.material;
-        let lead = out.groups[0];
-        if !lead.pages.is_empty() {
-            let base = textures.len();
-            for page in &lead.pages {
-                let image = images.len();
-                images
-                    .push(json!({"bufferView":wire.view(&page.bytes, None),"mimeType":page.mime}));
-                if page.mime == "image/ktx2" {
-                    basis = true;
-                    textures.push(json!({"sampler":u32::from(!page.mipmapped),"extensions":{"KHR_texture_basisu":{"source":image}}}));
-                } else {
-                    textures.push(json!({"sampler":u32::from(!page.mipmapped),"source":image}));
-                }
-            }
-            offset_textures(&mut material, base);
-        }
-        materials_json.push(material);
-        let count = faces.len() * 3;
-        let corners = || faces.iter().flat_map(|&(t, _, _)| tile.triangles[t]);
-        let position = match &positions.storage {
-            PositionStorage::Quantized { codes, .. } => {
-                let mut bytes = Vec::with_capacity(count * 8);
-                let mut min = [u16::MAX; 3];
-                let mut max = [0u16; 3];
-                for v in corners() {
-                    for (a, c) in codes[v as usize].iter().enumerate() {
-                        bytes.extend_from_slice(&c.to_le_bytes());
-                        min[a] = min[a].min(*c);
-                        max[a] = max[a].max(*c);
+    // A quick tile's skirt faces (from `surface` on) follow every surface face in the
+    // payload, in primitives of their own with their group's material: the surface
+    // primitives first (pass 0), then the skirt's (pass 1). Others have no pass 1 faces.
+    let surface = declarations
+        .quick
+        .map_or(tile.triangles.len(), |(n, _)| n as usize);
+    for pass in 0..2 {
+        for (index, out) in outs.iter().enumerate() {
+            // (tile face, group, group face) in tile face order.
+            let mut faces: Vec<(usize, usize, usize)> = out
+                .groups
+                .iter()
+                .enumerate()
+                .flat_map(|(g, group)| {
+                    group
+                        .faces
+                        .iter()
+                        .enumerate()
+                        .map(move |(gf, &f)| (f, g, gf))
+                })
+                .collect();
+            faces.sort_unstable();
+            let lead = out.groups[0];
+            if pass == 0 {
+                let mut material = out.material.clone();
+                if !lead.pages.is_empty() {
+                    let base = textures.len();
+                    for page in &lead.pages {
+                        let image = images.len();
+                        images.push(
+                            json!({"bufferView":wire.view(&page.bytes, None),"mimeType":page.mime}),
+                        );
+                        if page.mime == "image/ktx2" {
+                            basis = true;
+                            textures.push(json!({"sampler":u32::from(!page.mipmapped),"extensions":{"KHR_texture_basisu":{"source":image}}}));
+                        } else {
+                            textures
+                                .push(json!({"sampler":u32::from(!page.mipmapped),"source":image}));
+                        }
                     }
-                    bytes.extend_from_slice(&[0, 0]);
+                    offset_textures(&mut material, base);
                 }
-                (
+                materials_json.push(material);
+            }
+            faces.retain(|&(t, _, _)| (t < surface) == (pass == 0));
+            if faces.is_empty() {
+                continue;
+            }
+            let count = faces.len() * 3;
+            let corners = || faces.iter().flat_map(|&(t, _, _)| tile.triangles[t]);
+            let position = match &positions.storage {
+                PositionStorage::Quantized { codes, .. } => {
+                    let mut bytes = Vec::with_capacity(count * 8);
+                    let mut min = [u16::MAX; 3];
+                    let mut max = [0u16; 3];
+                    for v in corners() {
+                        for (a, c) in codes[v as usize].iter().enumerate() {
+                            bytes.extend_from_slice(&c.to_le_bytes());
+                            min[a] = min[a].min(*c);
+                            max[a] = max[a].max(*c);
+                        }
+                        bytes.extend_from_slice(&[0, 0]);
+                    }
+                    (
+                        bytes,
+                        8,
+                        json!({"componentType":5123,"type":"VEC3","normalized":false,"min":min,"max":max}),
+                    )
+                }
+                PositionStorage::Float { positions } => {
+                    let mut bytes = Vec::with_capacity(count * 12);
+                    let mut min = [f32::INFINITY; 3];
+                    let mut max = [f32::NEG_INFINITY; 3];
+                    for v in corners() {
+                        for (a, c) in positions[v as usize].iter().enumerate() {
+                            bytes.extend_from_slice(&c.to_le_bytes());
+                            min[a] = min[a].min(*c);
+                            max[a] = max[a].max(*c);
+                        }
+                    }
+                    (
+                        bytes,
+                        12,
+                        json!({"componentType":5126,"type":"VEC3","min":min.map(f64::from),"max":max.map(f64::from)}),
+                    )
+                }
+            };
+            // Per-corner attribute streams, welded into indexed vertices below.
+            let mut streams = vec![("POSITION", position.0, position.1, position.2)];
+            if let Some(smooth) = &appearance.normals {
+                let mut bytes = Vec::with_capacity(count * 4);
+                for &(t, _, _) in &faces {
+                    for corner in smooth[t] {
+                        for c in corner {
+                            bytes.push(snorm8(c));
+                        }
+                        bytes.push(0);
+                    }
+                }
+                streams.push((
+                    "NORMAL",
+                    bytes,
+                    4,
+                    json!({"componentType":5120,"type":"VEC3","normalized":true}),
+                ));
+            }
+            let groups = &out.groups;
+            if let Some(uvs) = &lead.uvs {
+                let mut bytes = Vec::with_capacity(count * 4);
+                for &(_, _, gf) in &faces {
+                    for uv in uvs[gf] {
+                        bytes.extend(unorm16(uv[0]));
+                        bytes.extend(unorm16(uv[1]));
+                    }
+                }
+                streams.push((
+                    "TEXCOORD_0",
+                    bytes,
+                    4,
+                    json!({"componentType":5123,"type":"VEC2","normalized":true}),
+                ));
+            }
+            if let Some(tangents) = &lead.tangents {
+                let mut bytes = Vec::with_capacity(count * 4);
+                for &(_, _, gf) in &faces {
+                    for t in tangents[gf] {
+                        bytes.extend(t.map(snorm8));
+                    }
+                }
+                streams.push((
+                    "TANGENT",
+                    bytes,
+                    4,
+                    json!({"componentType":5120,"type":"VEC4","normalized":true}),
+                ));
+            }
+            if lead.colors.is_some() {
+                let mut bytes = Vec::with_capacity(count * 8);
+                for &(_, g, gf) in &faces {
+                    let colors = groups[g]
+                        .colors
+                        .as_ref()
+                        .ok_or_else(|| invalid("mixed colour group"))?;
+                    for c in colors[gf] {
+                        for v in c {
+                            bytes.extend(unorm16(v));
+                        }
+                    }
+                }
+                streams.push((
+                    "COLOR_0",
                     bytes,
                     8,
-                    json!({"componentType":5123,"type":"VEC3","normalized":false,"min":min,"max":max}),
-                )
+                    json!({"componentType":5123,"type":"VEC4","normalized":true}),
+                ));
             }
-            PositionStorage::Float { positions } => {
-                let mut bytes = Vec::with_capacity(count * 12);
-                let mut min = [f32::INFINITY; 3];
-                let mut max = [f32::NEG_INFINITY; 3];
-                for v in corners() {
-                    for (a, c) in positions[v as usize].iter().enumerate() {
-                        bytes.extend_from_slice(&c.to_le_bytes());
-                        min[a] = min[a].min(*c);
-                        max[a] = max[a].max(*c);
-                    }
-                }
-                (
-                    bytes,
-                    12,
-                    json!({"componentType":5126,"type":"VEC3","min":min.map(f64::from),"max":max.map(f64::from)}),
-                )
-            }
-        };
-        // Per-corner attribute streams, welded into indexed vertices below.
-        let mut streams = vec![("POSITION", position.0, position.1, position.2)];
-        if let Some(smooth) = &appearance.normals {
             let mut bytes = Vec::with_capacity(count * 4);
             for &(t, _, _) in &faces {
-                for corner in smooth[t] {
-                    for c in corner {
-                        bytes.push(snorm8(c));
-                    }
-                    bytes.push(0);
+                let id = tile.representative[t] as f32;
+                for _ in 0..3 {
+                    bytes.extend_from_slice(&id.to_le_bytes());
                 }
             }
             streams.push((
-                "NORMAL",
+                "_FEATURE_ID_0",
                 bytes,
                 4,
-                json!({"componentType":5120,"type":"VEC3","normalized":true}),
+                json!({"componentType":5126,"type":"SCALAR"}),
             ));
-        }
-        let groups = &out.groups;
-        if let Some(uvs) = &lead.uvs {
-            let mut bytes = Vec::with_capacity(count * 4);
-            for &(_, _, gf) in &faces {
-                for uv in uvs[gf] {
-                    bytes.extend(unorm16(uv[0]));
-                    bytes.extend(unorm16(uv[1]));
-                }
+            let (order, indices, corner) = weld(&streams, count, mutation)?;
+            face_order.extend(order.iter().map(|&f| faces[f].0));
+            let mut attributes = Map::new();
+            for (name, bytes, stride, accessor) in streams {
+                let vertices: Vec<u8> = corner
+                    .iter()
+                    .flat_map(|&c| &bytes[c * stride..(c + 1) * stride])
+                    .copied()
+                    .collect();
+                let id = wire.attribute(&vertices, corner.len(), stride, accessor);
+                attributes.insert(name.into(), json!(id));
             }
-            streams.push((
-                "TEXCOORD_0",
-                bytes,
-                4,
-                json!({"componentType":5123,"type":"VEC2","normalized":true}),
-            ));
-        }
-        if let Some(tangents) = &lead.tangents {
-            let mut bytes = Vec::with_capacity(count * 4);
-            for &(_, _, gf) in &faces {
-                for t in tangents[gf] {
-                    bytes.extend(t.map(snorm8));
-                }
+            let indices = wire.indices(&indices, corner.len())?;
+            let mut node = json!({"mesh":meshes.len()});
+            if let PositionStorage::Quantized {
+                translation, scale, ..
+            } = &positions.storage
+            {
+                node["translation"] = json!(translation.map(f64::from));
+                node["scale"] = json!([f64::from(*scale), f64::from(*scale), f64::from(*scale)]);
             }
-            streams.push((
-                "TANGENT",
-                bytes,
-                4,
-                json!({"componentType":5120,"type":"VEC4","normalized":true}),
-            ));
-        }
-        if lead.colors.is_some() {
-            let mut bytes = Vec::with_capacity(count * 8);
-            for &(_, g, gf) in &faces {
-                let colors = groups[g]
-                    .colors
-                    .as_ref()
-                    .ok_or_else(|| invalid("mixed colour group"))?;
-                for c in colors[gf] {
-                    for v in c {
-                        bytes.extend(unorm16(v));
-                    }
-                }
-            }
-            streams.push((
-                "COLOR_0",
-                bytes,
-                8,
-                json!({"componentType":5123,"type":"VEC4","normalized":true}),
-            ));
-        }
-        let mut bytes = Vec::with_capacity(count * 4);
-        for &(t, _, _) in &faces {
-            let id = tile.representative[t] as f32;
-            for _ in 0..3 {
-                bytes.extend_from_slice(&id.to_le_bytes());
-            }
-        }
-        streams.push((
-            "_FEATURE_ID_0",
-            bytes,
-            4,
-            json!({"componentType":5126,"type":"SCALAR"}),
-        ));
-        let (order, indices, corner) = weld(&streams, count, mutation)?;
-        face_order.extend(order.iter().map(|&f| faces[f].0));
-        let mut attributes = Map::new();
-        for (name, bytes, stride, accessor) in streams {
-            let vertices: Vec<u8> = corner
-                .iter()
-                .flat_map(|&c| &bytes[c * stride..(c + 1) * stride])
-                .copied()
-                .collect();
-            let id = wire.attribute(&vertices, corner.len(), stride, accessor);
-            attributes.insert(name.into(), json!(id));
-        }
-        let indices = wire.indices(&indices, corner.len())?;
-        let mut node = json!({"mesh":meshes.len()});
-        if let PositionStorage::Quantized {
-            translation, scale, ..
-        } = &positions.storage
-        {
-            node["translation"] = json!(translation.map(f64::from));
-            node["scale"] = json!([f64::from(*scale), f64::from(*scale), f64::from(*scale)]);
-        }
-        nodes.push(node);
-        meshes.push(json!({"primitives":[{
+            nodes.push(node);
+            meshes.push(json!({"primitives":[{
             "attributes":attributes,"indices":indices,
             "mode":4,"material":index,
             "extensions":{"EXT_mesh_features":{"featureIds":[
                 {"featureCount":rows,"attribute":0,"propertyTable":0,"label":"source_primitive"}]}}}]}));
+        }
     }
     let gltf_primitives = meshes.len();
     let Wire {
@@ -786,6 +805,14 @@ pub(crate) fn encode(
     }
     if declarations.recovery {
         declared.insert("descendantRecovery".into(), json!(1));
+    }
+    // Quick coarse tile: faces [0, surfaceTriangles) are its surface, the rest its skirt,
+    // whose bottom corners lie within skirtLength (at most 2 G) of the surface's border.
+    if let Some((surface, length)) = declarations.quick {
+        declared.insert(
+            "coarse".into(),
+            json!({"mode": "quick", "surfaceTriangles": surface, "skirtLength": length}),
+        );
     }
     if !declared.is_empty() {
         document["asset"]["extras"] = json!({ "rustyTiles": declared });

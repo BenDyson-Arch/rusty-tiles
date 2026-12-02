@@ -35,6 +35,7 @@ pub(crate) mod interfaces;
 pub(crate) mod recovery;
 mod root_competition;
 pub(crate) mod scratch;
+pub(crate) mod skirt;
 pub(crate) mod source_index;
 pub(crate) mod sparse;
 pub(crate) mod store;
@@ -254,11 +255,39 @@ fn resource(message: impl Into<String>) -> JobError {
     JobError::new(JobErrorKind::ResourceLimit, message.into())
 }
 
+/// How coarse tiles are built (`mesh --coarseMode`). Leaves are the same in both modes.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum CoarseMode {
+    /// Exact coarse seams: every coarse tile keeps its children's shared border contract
+    /// (D11), at the cost of a construction ladder that can omit cells.
+    #[default]
+    Ideal,
+    /// Every coarse tile is its children's surface reduced to the cap with no border
+    /// contract, skirted on its shared borders (`geometry::quick`, `skirt`); its G is
+    /// measured and certified as for ideal tiles.
+    Quick,
+}
+impl std::str::FromStr for CoarseMode {
+    type Err = JobError;
+    fn from_str(value: &str) -> Result<Self, Self::Err> {
+        match value {
+            "ideal" => Ok(Self::Ideal),
+            "quick" => Ok(Self::Quick),
+            _ => Err(JobError::new(
+                JobErrorKind::InvalidRequest,
+                "coarseMode must be ideal or quick",
+            )),
+        }
+    }
+}
+
 /// Stage settings; production uses [`Settings::default`].
 #[derive(Clone, Debug)]
 pub(crate) struct Settings {
     pub audit_dir: Option<std::sync::Arc<std::path::PathBuf>>,
     pub cap: usize,
+    pub coarse: CoarseMode,
     pub mutation: Mutation,
     /// S2's per-query nearest-search budget (`error::NEAREST_STEPS`).
     pub nearest_steps: u64,
@@ -282,6 +311,7 @@ impl Settings {
         Self {
             audit_dir: None,
             cap: TRIANGLE_CAP,
+            coarse: CoarseMode::Ideal,
             mutation: Mutation::None,
             nearest_steps: error::NEAREST_STEPS,
             sampling: error::Schedule::PRODUCTION,
@@ -724,6 +754,8 @@ pub(crate) struct HlodReport {
     pub fold_faces: u64,
     #[serde(skip)]
     pub declared_tiles: Vec<DeclaredTile>,
+    #[serde(skip)]
+    pub quick: Option<QuickDiagnostics>,
     /// Every tile only a retry published, in walk order (`LastResortRecord`).
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub last_resort_records: Vec<LastResortRecord>,
@@ -852,10 +884,73 @@ pub struct DepthAppearance {
     pub mean_spacing_ratio: f64,
 }
 
+/// Quick coarse tiles (`--coarseMode quick`), coordinate-free, in the run report.
+#[derive(Clone, Debug, Default, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct QuickDiagnostics {
+    pub tiles: u64,
+    /// Tiles by reduction path (`geometry::quick::Path`).
+    pub paths: BTreeMap<&'static str, u64>,
+    pub surface_triangles: u64,
+    pub skirt_faces: u64,
+    /// Quick tiles whose cell had no border contract, so no skirt.
+    pub tiles_without_border: u64,
+    pub dropped_components: u64,
+    /// The largest construction G of a quick tile at each depth.
+    pub g_max_by_depth: Vec<f64>,
+    /// The tiles whose G rose most above their children's, largest first (at most
+    /// `QUICK_RISES`): what each lost and where S2 found the distance.
+    pub largest_rises: Vec<QuickRise>,
+}
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct QuickRise {
+    pub depth: u32,
+    pub children_error: f64,
+    pub geometric_error: f64,
+    pub input_triangles: u32,
+    #[serde(flatten)]
+    pub tile: store::QuickRow,
+}
+const QUICK_RISES: usize = 16;
+impl QuickDiagnostics {
+    fn add(&mut self, row: &HlodRow, q: &store::QuickRow) {
+        self.tiles += 1;
+        *self.paths.entry(q.path).or_default() += 1;
+        self.surface_triangles += u64::from(q.surface_triangles);
+        self.skirt_faces += u64::from(q.skirt_faces);
+        self.tiles_without_border += u64::from(q.border_points == 0);
+        self.dropped_components += q.dropped_components;
+        let d = row.encoded_depth as usize;
+        if self.g_max_by_depth.len() <= d {
+            self.g_max_by_depth.resize(d + 1, 0.);
+        }
+        self.g_max_by_depth[d] = self.g_max_by_depth[d].max(row.construction_error);
+        let rise = |r: &QuickRise| r.geometric_error - r.children_error;
+        let new = QuickRise {
+            depth: row.encoded_depth,
+            children_error: row.children_error,
+            geometric_error: row.construction_error,
+            input_triangles: row.input_triangles,
+            tile: *q,
+        };
+        let at = self
+            .largest_rises
+            .partition_point(|r| rise(r) >= rise(&new));
+        if at < QUICK_RISES {
+            self.largest_rises.insert(at, new);
+            self.largest_rises.truncate(QUICK_RISES);
+        }
+    }
+}
+
 /// Run facts of the stage outside the deterministic manifest.
 #[derive(Clone, Debug, Default, Serialize)]
 pub struct HlodDiagnostics {
     pub audit: Option<audit::FileReceipt>,
+    /// Quick coarse tiles; none in ideal mode.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) quick: Option<QuickDiagnostics>,
     pub(crate) borders_by_depth: Vec<borders::DepthReceipt>,
     /// Published content-less cells and the cap failures that originated them.
     pub omitted_proxies: u64,
@@ -1573,6 +1668,7 @@ pub(crate) fn produce(
     diagnostics.declared_tiles = report.declared_tiles.clone();
     diagnostics.last_resort_records = report.last_resort_records.clone();
     diagnostics.p1_records = report.p1_records.clone();
+    diagnostics.quick = report.quick.clone();
     diagnostics.kept_vertices = report.kept_vertices;
     diagnostics.rebuilt_cells = report.rebuilt_cells;
     diagnostics.keep_peak_waiting = report.keep_peak_waiting;
@@ -1597,10 +1693,7 @@ pub(crate) fn produce(
     diagnostics.wall_seconds = started.elapsed().as_secs_f64();
     let rr2 = report.recovery_v2_stand_ins.clone();
     diagnostics.recovery_v2_stand_ins = rr2.clone();
-    input.phases.finished_with(
-        Phase::HlodGeometry,
-        geometry_seconds,
-        serde_json::json!({
+    let mut facts = serde_json::json!({
             "tiles": diagnostics.tiles,
             "jobs": diagnostics.jobs,
             "omitted_proxies": diagnostics.omitted_proxies,
@@ -1624,8 +1717,13 @@ pub(crate) fn produce(
             "scratch_bound_bytes": diagnostics.stage_scratch_bound_bytes,
             "lease_peak_bytes": diagnostics.lease_peak_bytes,
             "walk_utilisation": diagnostics.walk_utilisation,
-        }),
-    )?;
+    });
+    if let Some(quick) = &diagnostics.quick {
+        facts["quick"] = serde_json::json!(quick);
+    }
+    input
+        .phases
+        .finished_with(Phase::HlodGeometry, geometry_seconds, facts)?;
     cpu_profile::dump();
     Ok((report, diagnostics))
 }
@@ -2367,6 +2465,124 @@ fn stand_in_labels(
     labels
 }
 
+/// A quick cell's build, measured, with its facts.
+struct QuickTile {
+    built: geometry::Built,
+    prepared: Prepared,
+    contract: borders::Contract,
+    facts: QuickBuilt,
+}
+
+/// A quick tile's facts beyond its build (`QuickRow`).
+struct QuickBuilt {
+    facts: geometry::quick::Facts,
+    border_points: u64,
+    dropped_component_to_proxy: f64,
+    surface: usize,
+    skirt_faces: usize,
+    /// Bottom corners, after every surface vertex.
+    skirt_bottoms: usize,
+    skirt_length: f64,
+}
+
+/// `--coarseMode quick`: the cell's children reduced with no border contract
+/// (`geometry::quick`), measured by S2 like any build against a contract with no interface
+/// at the cell's scale, then skirted under its shared border (`skirt`) and re-encoded with
+/// every vertex at its leaf-canonical decode. `None` (an omission) when the reduction cannot
+/// reach the cap or the decode is refused.
+fn quick_build(
+    job: &Job<'_, '_>,
+    closed: &Closed,
+    children: &[TileGeometry],
+    border: &rustc_hash::FxHashSet<interfaces::Key>,
+    query: &mut source_index::SourceQuery<'_>,
+    nearest: &mut error::Nearest,
+) -> Result<Option<QuickTile>, JobError> {
+    let cap = job.input.settings.cap;
+    // The surface leaves a tenth of the cap for its skirt.
+    let Some((mut built, facts)) =
+        geometry::quick::reduce(closed.key, children, cap - cap / 10, cap, job.check)?
+    else {
+        return Ok(None);
+    };
+    let free = borders::Contract {
+        depth: closed.key.depth,
+        interface: Vec::new(),
+        certificates: Vec::new(),
+        terminal_vertices: Vec::new(),
+        holders: Vec::new(),
+        scale: job
+            .borders
+            .scale(job.borders.publication_depth(closed.key)?),
+        relief_floor: 0.,
+    };
+    let before = std::mem::take(&mut nearest.stats);
+    let prepared = prepare(job, &mut built, &free, query, nearest);
+    built.search = std::mem::replace(&mut nearest.stats, before);
+    nearest.stats.add(built.search);
+    let Some(mut prepared) = prepared? else {
+        return Ok(None);
+    };
+    let surface = built.geometry.triangles.len();
+    let g = prepared.error.geometric_error;
+    let skirt = skirt::hang(
+        &mut built.geometry,
+        border,
+        g,
+        cap - surface,
+        &job.input.captured.lattice,
+    )?;
+    let (mut skirt_faces, mut skirt_bottoms, mut skirt_length) =
+        (skirt.faces, skirt.pairs.len(), 0f64);
+    if skirt.faces > 0 {
+        // Every vertex, the skirt's bottoms among them, at its leaf-canonical point.
+        let tile = &built.geometry;
+        let vertices = tile.positions.len();
+        built.locked.resize(vertices, true);
+        let positions = job.input.captured.lattice.encode_coarse(
+            &tile.positions,
+            &tile.ells,
+            &built.locked,
+            tile.key.depth,
+        )?;
+        let decoded = &positions.decoded;
+        for &(top, bottom) in &skirt.pairs {
+            skirt_length = skirt_length.max(skirt::distance(
+                decoded[top as usize],
+                decoded[bottom as usize],
+            ));
+        }
+        if decoded == &tile.positions && skirt_length <= 2. * g {
+            prepared.positions = positions;
+        } else {
+            // A skirt that would not decode where it was placed is not published.
+            let vertices = vertices - skirt.pairs.len();
+            let tile = &mut built.geometry;
+            tile.triangles.truncate(surface);
+            tile.representative.truncate(surface);
+            tile.positions.truncate(vertices);
+            tile.ells.truncate(vertices);
+            built.locked.truncate(vertices);
+            (skirt_faces, skirt_bottoms, skirt_length) = (0, 0, 0.);
+        }
+    }
+    let quick = QuickBuilt {
+        facts,
+        border_points: border.len() as u64,
+        dropped_component_to_proxy: built.change.receipt.dropped_component_to_proxy,
+        surface,
+        skirt_faces,
+        skirt_bottoms,
+        skirt_length,
+    };
+    Ok(Some(QuickTile {
+        built,
+        prepared,
+        contract: free,
+        facts: quick,
+    }))
+}
+
 /// One parent: geometry, error, appearance, encoding, the pre-publication check and its
 /// member. Topology eligibility may query source geometry for a rejected proposal.
 /// An omitted parent runs no appearance work and publishes no S2 measurement.
@@ -2383,15 +2599,25 @@ fn build_tile(
     keep: bool,
 ) -> Done {
     let (captured, settings, check) = (job.input.captured, &job.input.settings, job.check);
+    // `--coarseMode quick` builds every coarse cell quick; root recovery keeps its own
+    // builds.
+    let quick = settings.coarse == CoarseMode::Quick && !closed.recover;
     // The splits a build reads (its own chords' among them), compared at settle.
     let mut kept = Kept {
         local: overlay.clone(),
         ..Kept::default()
     };
-    let mut contract = job
+    let contract = job
         .borders
-        .contract_with(closed.key, 6 * settings.cap, overlay)?
-        .filter(|c| c.minimum_triangles() <= settings.cap);
+        .contract_with(closed.key, 6 * settings.cap, overlay)?;
+    // A quick cell's shared border points, under which its skirt hangs.
+    let border: rustc_hash::FxHashSet<interfaces::Key> = contract
+        .iter()
+        .filter(|_| quick)
+        .flat_map(|c| &c.interface)
+        .flat_map(|r| [r.a, r.b])
+        .collect();
+    let mut contract = contract.filter(|c| c.minimum_triangles() <= settings.cap);
     if closed.stand_in_only {
         // Root recovery v2: a cell with an omitted child builds only its stand-in.
         let (s, attempt) = v2_stand_in(job, closed, &children)?;
@@ -2445,7 +2671,26 @@ fn build_tile(
     if closed.s2_width > 0 {
         nearest.root_width = Some(closed.s2_width);
     }
-    let mut outcome = if let Some(contract) = &contract {
+    let mut quick_built = None;
+    let mut outcome = if quick {
+        let mut outcome = geometry::Outcome {
+            p1: None,
+            built: None,
+            contraction_failed: false,
+            attempted_topology: Default::default(),
+            construction_dropped: Vec::new(),
+            relief: None,
+            reused: Default::default(),
+            retry: None,
+        };
+        if let Some(q) = quick_build(job, closed, &children, &border, &mut query, &mut nearest)? {
+            outcome.built = Some(q.built);
+            prepared = Some(q.prepared);
+            contract = Some(q.contract);
+            quick_built = Some(q.facts);
+        }
+        outcome
+    } else if let Some(contract) = &contract {
         let half = keep_target(closed, &children, settings.cap);
         let outcome = geometry::build_parent(
             closed.key,
@@ -2549,7 +2794,12 @@ fn build_tile(
     };
     // D: a cell whose whole ladder failed keeps the border vertices P1 could not remove,
     // splitting its chords there, for up to `KEEP_ROUNDS` rounds of P1 alone.
-    if keep && outcome.built.is_none() && !closed.recover && settings.mutation.keep_stuck() {
+    if keep
+        && !quick
+        && outcome.built.is_none()
+        && !closed.recover
+        && settings.mutation.keep_stuck()
+    {
         if let Some(base) = &contract {
             let (key, depth, cap) = (closed.key, closed.key.depth, settings.cap);
             let caps = [keep_target(closed, &children, cap), cap];
@@ -2696,6 +2946,7 @@ fn build_tile(
     }
     let mut root_competition = if (closed.ownership_root
         || job.borders.publication_depth(closed.key)? == 0)
+        && !quick
         && !closed.single_leaf
         && settings.mutation.root_competition()
     {
@@ -2806,7 +3057,8 @@ fn build_tile(
         return Ok((Vec::new(), omitted, appearance::Timing::default(), kept));
     };
     // A3: how far apart the layers of its folds lie, against its children (reported).
-    let fold_separation = if built.last_resort_stage >= 2 || closed.folds_below {
+    // Quick tiles keep their reduction's folds unseparated (measured into G by S2).
+    let fold_separation = if !quick && (built.last_resort_stage >= 2 || closed.folds_below) {
         let reference: Vec<_> = children
             .iter()
             .flat_map(|c| {
@@ -2891,7 +3143,11 @@ fn build_tile(
     } else {
         declared
     };
-    let fold_faces = geometry::folds::fold_faces(&positions.decoded, &tile.triangles);
+    // A quick tile's surface (its skirt follows): what is certified, recounted and merged.
+    let surface = quick_built
+        .as_ref()
+        .map_or(tile.triangles.len(), |q| q.surface);
+    let fold_faces = geometry::folds::fold_faces(&positions.decoded, &tile.triangles[..surface]);
     // A2: a last resort declares its stage; a tile over admitted folds that kept some
     // declares them as stage 0.
     let stage = declared_stage(built.last_resort_stage, closed.stand_in_folds, fold_faces);
@@ -2912,6 +3168,9 @@ fn build_tile(
             dropped: declared,
             last_resort,
             recovery: recovery.is_some(),
+            quick: quick_built
+                .as_ref()
+                .map(|q| (q.surface as u32, q.skirt_length)),
         },
         settings.mutation,
     )?;
@@ -2936,7 +3195,7 @@ fn build_tile(
         px_per_texel.filter(|_| settings.mutation != Mutation::UnderstateTextureError);
     let (certificate, cover_cpu) = comparison.certify(
         &delivered,
-        &tile.triangles,
+        &tile.triangles[..surface],
         error.geometric_error,
         &|done| job.certification.tick(done),
     )?;
@@ -3037,11 +3296,44 @@ fn build_tile(
         audit_record: None,
         topology_attempts,
         published_topology_attempt,
+        quick: quick_built.as_ref().map(|q| store::QuickRow {
+            path: q.facts.path.name(),
+            components: q.facts.components,
+            zero_area_components: q.facts.zero_area_components,
+            dropped_components: built.topology.dropped_components,
+            max_dropped_component_diameter: built.topology.max_dropped_component_diameter,
+            dropped_component_to_proxy: q.dropped_component_to_proxy,
+            source_to_proxy: measurement
+                .source_to_proxy
+                .area
+                .max
+                .max(measurement.source_to_proxy.controls.max),
+            proxy_to_source: measurement
+                .proxy_to_source
+                .area
+                .max
+                .max(measurement.proxy_to_source.controls.max),
+            border_points: q.border_points,
+            surface_triangles: q.surface as u32,
+            skirt_faces: q.skirt_faces as u32,
+            skirt_length: q.skirt_length,
+        }),
     };
     let mut geometry = built.geometry;
     geometry.geometric_error = error.geometric_error;
     geometry.published_error = texture.error;
     geometry.surface_error = certificate.bound();
+    let mut delivered = delivered;
+    if let Some(q) = &quick_built {
+        // The parent merges the surface only: the skirt's faces and bottom corners (which
+        // follow every surface vertex) are the payload's alone.
+        let vertices = geometry.positions.len() - q.skirt_bottoms;
+        geometry.triangles.truncate(q.surface);
+        geometry.representative.truncate(q.surface);
+        geometry.positions.truncate(vertices);
+        geometry.ells.truncate(vertices);
+        delivered.truncate(vertices);
+    }
     if delivered != geometry.positions {
         geometry.decoded_override = delivered;
     }
@@ -3056,6 +3348,9 @@ fn build_tile(
 }
 
 fn tally(report: &mut HlodReport, row: &HlodRow) {
+    if let Some(q) = &row.quick {
+        report.quick.get_or_insert_default().add(row, q);
+    }
     if let Some(root) = &row.root_competition {
         report.root_competition_cpu_seconds += root.cpu_seconds;
         report.root_competition_timing.add(root.timing);

@@ -2,7 +2,7 @@
 //! bytes by an independent census (its own GLB decoder; interfaces derived from the decoded
 //! leaves alone, never from producer records), plus the controls that must fail.
 mod border_census;
-use super::{error::Schedule, Mutation, Settings};
+use super::{error::Schedule, CoarseMode, Mutation, Settings};
 use crate::{
     content_integrity::meshopt::{self as codec, Mode},
     mesh_large::{
@@ -1118,6 +1118,7 @@ struct Run {
     /// S2's schedule: reduced unless a test exercises S2's measurement itself.
     sampling: Schedule,
     nearest_steps: u64,
+    coarse: CoarseMode,
 }
 
 /// S2's reduced sampling for tests that do not exercise its measurement. Production (and
@@ -1171,6 +1172,7 @@ impl Default for Run {
             profile: LeafProfile::Balanced,
             sampling: TEST_SAMPLING,
             nearest_steps: TEST_NEAREST_STEPS,
+            coarse: CoarseMode::Ideal,
         }
     }
 }
@@ -1185,6 +1187,7 @@ fn stage(input: &Path, out: &Path, run: &Run) -> Result<PathBuf, crate::JobFailu
         .with_hlod_settings(Settings {
             audit_dir: Some(std::sync::Arc::new(out.with_extension("hlod-audit"))),
             cap: run.cap,
+            coarse: run.coarse,
             mutation: run.mutation,
             nearest_steps: run.nearest_steps,
             sampling: run.sampling,
@@ -5992,6 +5995,7 @@ fn stage_unaudited(
         .with_hlod_settings(Settings {
             audit_dir: None,
             cap: run.cap,
+            coarse: run.coarse,
             mutation,
             nearest_steps: run.nearest_steps,
             sampling: run.sampling,
@@ -7718,4 +7722,88 @@ fn folds_from_a_stand_in_are_declared_as_admitted_here() {
     assert_eq!(declared_stage(0, true, 0), 0);
     assert_eq!(declared_stage(0, false, 5), 0);
     assert_eq!(declared_stage(1, false, 5), 1);
+}
+
+/// The JSON chunk of a GLB.
+fn glb_json(glb: &[u8]) -> Value {
+    let length = u32::from_le_bytes(glb[12..16].try_into().unwrap()) as usize;
+    serde_json::from_slice(&glb[20..20 + length]).unwrap()
+}
+
+/// `--coarseMode quick`: leaves are byte for byte the ideal bake's; every coarse tile
+/// declares itself quick, its surface faces first, and a skirt (its other faces) whose
+/// bottom corners lie within the declared length, at most 2 G, of a surface vertex on the
+/// surface's open border, under the cap. Ideal tiles declare nothing.
+#[test]
+fn quick_mode_declares_skirted_coarse_tiles_over_the_same_leaves() {
+    let work = tempfile::tempdir().unwrap();
+    let input = write_gltf(&work.path().join("src"), &sheet());
+    let ideal = stage(&input, &work.path().join("ideal"), &Run::default()).unwrap();
+    let quick = stage(
+        &input,
+        &work.path().join("quick"),
+        &Run {
+            coarse: CoarseMode::Quick,
+            ..Run::default()
+        },
+    )
+    .unwrap();
+    assert!(files(&ideal, "leaves") == files(&quick, "leaves"));
+    for r in rows(&ideal.join("proxies.jsonl")) {
+        let glb = fs::read(ideal.join(r["uri"].as_str().unwrap())).unwrap();
+        assert!(glb_json(&glb)["asset"]["extras"]["rustyTiles"]["coarse"].is_null());
+        assert!(r["quick"].is_null());
+    }
+    let quick_rows = rows(&quick.join("proxies.jsonl"));
+    assert!(!quick_rows.is_empty());
+    let mut skirted = 0;
+    for r in &quick_rows {
+        let uri = r["uri"].as_str().unwrap();
+        let glb = fs::read(quick.join(uri)).unwrap();
+        let declared = glb_json(&glb)["asset"]["extras"]["rustyTiles"]["coarse"].clone();
+        assert_eq!(declared["mode"], "quick", "{uri}");
+        let n = declared["surfaceTriangles"].as_u64().unwrap() as usize;
+        let length = declared["skirtLength"].as_f64().unwrap();
+        let g = r["constructionError"].as_f64().unwrap();
+        assert!((0. ..=2. * g).contains(&length), "{uri}: {length} {g}");
+        assert_eq!(r["quick"]["surfaceTriangles"].as_u64(), Some(n as u64));
+        let faces = super::decode::decode(&glb).unwrap().faces;
+        assert!(
+            n <= faces.len() && faces.len() <= Run::default().cap,
+            "{uri}"
+        );
+        if faces.len() == n {
+            assert_eq!(length, 0., "{uri}");
+            continue;
+        }
+        skirted += 1;
+        let key = |p: [f32; 3]| p.map(f32::to_bits);
+        let mut uses = BTreeMap::<([u32; 3], [u32; 3]), u32>::new();
+        for f in &faces[..n] {
+            for k in 0..3 {
+                let (a, b) = (key(f.p[k]), key(f.p[(k + 1) % 3]));
+                *uses.entry((a.min(b), a.max(b))).or_default() += 1;
+            }
+        }
+        let open: Vec<[f32; 3]> = faces[..n]
+            .iter()
+            .flat_map(|f| f.p)
+            .filter(|p| {
+                uses.iter()
+                    .any(|((a, b), u)| *u == 1 && (*a == key(*p) || *b == key(*p)))
+            })
+            .collect();
+        let surface: BTreeSet<[u32; 3]> = faces[..n].iter().flat_map(|f| f.p.map(key)).collect();
+        for f in &faces[n..] {
+            assert!(f.p.iter().any(|p| !surface.contains(&key(*p))), "{uri}");
+            for p in f.p.iter().filter(|p| !surface.contains(&key(**p))) {
+                let near = open
+                    .iter()
+                    .map(|q| super::skirt::distance(*p, *q))
+                    .fold(f64::INFINITY, f64::min);
+                assert!(near <= length, "{uri}: {near} > {length}");
+            }
+        }
+    }
+    assert!(skirted > 0);
 }

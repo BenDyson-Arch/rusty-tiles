@@ -38,6 +38,7 @@ MINIMUM_PYTHON = (3, 12)
 I1 = AUDIT + "/implicit_read"
 C2 = AUDIT + "/c2_decoded_containment"
 C1_CONTEXT = AUDIT + "/c1_payload_integrity/production_controls/context_controls/2026-10-10"
+QUICK = AUDIT + "/mesh_hlod/quick"
 
 # Every generator runs under this shim. It pins the one platform-dependent field the standard library writes into
 # a ZIP: ZipInfo sets create_system to 0 on Windows and 3 (Unix) elsewhere, and the committed fixtures say 3. The
@@ -95,6 +96,10 @@ def c2_slice3(tmp):
     python(C2, "controls/slice3/generate.py", "--pre-amendment", os.path.join(pre, "controls"), "--fixtures-only")
 
 
+def quick_terrain(tmp):
+    python(QUICK, "terrain.py", "--fixtures-only")
+
+
 def c1_context(tmp):
     # The generator writes into a new directory; fixtures/manifest.json stays committed (hand-amended labels,
     # compiled in with include_str!), so every other file is copied.
@@ -118,6 +123,7 @@ JOBS = [
     ("C2 H11 fast-path controls", [C2 + "/h11/fixtures/"], c2_h11),
     ("C2 slice-3 controls", [C2 + "/controls/slice3/fixtures/"], c2_slice3),
     ("C1 context controls", [C1_CONTEXT + "/fixtures/"], c1_context),
+    ("quick coarse-mode terrain", [QUICK + "/fixtures/"], quick_terrain),
 ]
 
 

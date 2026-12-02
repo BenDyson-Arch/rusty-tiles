@@ -26,6 +26,7 @@ use std::{
 };
 
 /// Provisional texture profiles; their constants are implementation choices.
+pub use super::hlod::CoarseMode;
 pub use producer::LeafProfile as TilerProfile;
 pub use producer::LeafStageDiagnostics;
 
@@ -76,6 +77,7 @@ pub struct TilerRequest {
     input: PathBuf,
     output: PathBuf,
     profile: TilerProfile,
+    coarse_mode: CoarseMode,
     jobs: TilerJobs,
     scratch_dir: Option<PathBuf>,
     placement: MeshPlacement,
@@ -109,6 +111,7 @@ impl TilerRequest {
             input: input.into(),
             output: output.into(),
             profile: TilerProfile::Balanced,
+            coarse_mode: CoarseMode::Ideal,
             jobs: TilerJobs::Auto,
             scratch_dir: None,
             placement: MeshPlacement::Local,
@@ -167,6 +170,12 @@ impl TilerRequest {
     }
     pub fn with_profile(mut self, profile: TilerProfile) -> Self {
         self.profile = profile;
+        self
+    }
+    /// How coarse tiles are built ([`CoarseMode`]); ideal by default. Leaves are the same
+    /// in both modes.
+    pub fn with_coarse_mode(mut self, mode: CoarseMode) -> Self {
+        self.coarse_mode = mode;
         self
     }
     pub fn with_jobs(mut self, jobs: TilerJobs) -> Self {
@@ -228,6 +237,7 @@ pub struct TilerReport {
     pub tiles_version: &'static str,
     pub gltf_version: &'static str,
     pub profile: TilerProfile,
+    pub coarse_mode: CoarseMode,
     pub source_bytes: u64,
     pub external_files: u64,
     pub external_bytes: u64,
@@ -286,6 +296,7 @@ impl TilerReport {
     fn new(
         capture: &full::FullCaptureReport,
         leaf: &producer::LeafOutputReport,
+        coarse_mode: CoarseMode,
         facts: &DeliveryFacts,
     ) -> Self {
         Self {
@@ -294,6 +305,7 @@ impl TilerReport {
             tiles_version: "1.1",
             gltf_version: "2.0",
             profile: leaf.profile,
+            coarse_mode,
             source_bytes: capture.source_bytes,
             external_files: capture.external_files,
             external_bytes: capture.external_bytes,
@@ -875,9 +887,14 @@ fn run(
         // HLOD admits its own stage against the declared budget before any leaf is built,
         // with the sparse chains the crop store cuts for it when they fit.
         #[cfg(test)]
-        let settings = &request.hlod;
+        let base = request.hlod.clone();
         #[cfg(not(test))]
-        let settings = &super::hlod::Settings::default();
+        let base = super::hlod::Settings::default();
+        let coarse_mode = request.coarse_mode;
+        let settings = &super::hlod::Settings {
+            coarse: coarse_mode,
+            ..base
+        };
         let hlod_plan = |coarse| super::hlod::plan(&captured, config, &budget, settings, coarse);
         let (plan, crops, hlod) = producer::settle(config, &captured, crops, &hlod_plan)?;
         let c = &captured.report;
@@ -975,13 +992,23 @@ fn run(
             placement,
             &mut || attempt.check(),
             |facts| {
-                serde_json::to_vec(&TilerReport::new(&captured.report, &leaf.report, facts))
-                    .map_err(|e| JobError::new(JobErrorKind::InvalidState, e.to_string()))
+                serde_json::to_vec(&TilerReport::new(
+                    &captured.report,
+                    &leaf.report,
+                    coarse_mode,
+                    facts,
+                ))
+                .map_err(|e| JobError::new(JobErrorKind::InvalidState, e.to_string()))
             },
             // The run's budget charged archive preparation for its own small members.
             delivery::source::TILER_MAX_GLB_JSON,
         )?;
-        let report = TilerReport::new(&captured.report, &leaf.report, &prepared.facts());
+        let report = TilerReport::new(
+            &captured.report,
+            &leaf.report,
+            coarse_mode,
+            &prepared.facts(),
+        );
         let (delivered, archive_bytes, work_bytes) = delivery::write_prepared(
             prepared,
             &mut || attempt.check(),

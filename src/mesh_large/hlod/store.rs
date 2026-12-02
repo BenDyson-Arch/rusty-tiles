@@ -196,6 +196,27 @@ pub(crate) struct TileError {
     pub geometric_error: f64,
 }
 
+/// A quick coarse tile's facts, coordinate-free: how it was reduced, what it dropped, how
+/// far S2 found it from the source each way, and its skirt.
+#[derive(Clone, Copy, Debug, Default, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct QuickRow {
+    pub path: &'static str,
+    pub components: u64,
+    pub zero_area_components: u64,
+    pub dropped_components: u64,
+    pub max_dropped_component_diameter: f64,
+    /// S2's largest distance from a dropped component's samples to the tile.
+    pub dropped_component_to_proxy: f64,
+    pub source_to_proxy: f64,
+    pub proxy_to_source: f64,
+    /// The cell's shared border points (its contract interface), none without a contract.
+    pub border_points: u64,
+    pub surface_triangles: u32,
+    pub skirt_faces: u32,
+    pub skirt_length: f64,
+}
+
 /// The persisted handoff row of one coarse tile (`proxies.jsonl`, postorder). Delivery
 /// reads `uri`, `sha256`, `bytes`, `first`, `end`, `depth`, `geometricError` and
 /// `primitives`; the rest is the S1 record S2/S3 extend.
@@ -286,6 +307,9 @@ pub(crate) struct HlodRow {
     pub topology_attempts: u32,
     #[serde(skip)]
     pub published_topology_attempt: Option<super::audit::Index>,
+    /// A quick coarse tile's facts (`--coarseMode quick`); none for an ideal tile.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub quick: Option<QuickRow>,
     pub border_scale: f64,
     pub border_epsilon: f64,
     /// Border relief (A1): the build contract's floor on G and its largest ladder step.
