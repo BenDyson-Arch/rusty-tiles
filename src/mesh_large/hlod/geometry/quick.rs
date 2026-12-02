@@ -80,7 +80,7 @@ pub(crate) struct Facts {
 struct Components {
     faces: Vec<[u32; 3]>,
     /// Per face: its component.
-    of: Vec<u32>,
+    of: Vec<usize>,
     /// Per component: its face count, whether every face has zero area, and its largest
     /// face (the anchor).
     info: Vec<Component>,
@@ -118,12 +118,29 @@ fn area2(p: [[f32; 3]; 3]) -> f64 {
     c[0] * c[0] + c[1] * c[1] + c[2] * c[2]
 }
 
-fn find(parent: &mut [u32], mut a: u32) -> u32 {
-    while parent[a as usize] != a {
-        parent[a as usize] = parent[parent[a as usize] as usize];
-        a = parent[a as usize];
+fn find(parent: &mut [usize], mut a: usize) -> usize {
+    while parent[a] != a {
+        parent[a] = parent[parent[a]];
+        a = parent[a];
     }
     a
+}
+
+/// Union-find roots of `triangles`' vertices (`n` of them), joined along faces.
+fn roots(n: usize, triangles: &[[u32; 3]]) -> Vec<usize> {
+    let mut parent: Vec<usize> = (0..n).collect();
+    for t in triangles {
+        for k in 1..3 {
+            let (a, b) = (
+                find(&mut parent, t[0] as usize),
+                find(&mut parent, t[k] as usize),
+            );
+            if a != b {
+                parent[a.max(b)] = a.min(b);
+            }
+        }
+    }
+    parent
 }
 
 fn components(merged: &Merged) -> Components {
@@ -139,22 +156,14 @@ fn components(merged: &Merged) -> Components {
         })
         .collect();
     drop(seen);
-    let mut parent: Vec<u32> = (0..merged.positions.len() as u32).collect();
-    for t in &faces {
-        for k in 1..3 {
-            let (a, b) = (find(&mut parent, t[0]), find(&mut parent, t[k]));
-            if a != b {
-                parent[a.max(b) as usize] = a.min(b);
-            }
-        }
-    }
+    let mut parent = roots(merged.positions.len(), &faces);
     // Components numbered in first-face order.
-    let mut number: HashMap<u32, u32> = HashMap::default();
+    let mut number: HashMap<usize, usize> = HashMap::default();
     let mut info: Vec<Component> = Vec::new();
     let mut of = Vec::with_capacity(faces.len());
     for t in &faces {
-        let root = find(&mut parent, t[0]);
-        let next = info.len() as u32;
+        let root = find(&mut parent, t[0] as usize);
+        let next = info.len();
         let c = *number.entry(root).or_insert(next);
         if c == next {
             info.push(Component {
@@ -165,7 +174,7 @@ fn components(merged: &Merged) -> Components {
             });
         }
         let p = t.map(|v| merged.positions[v as usize]);
-        let e = &mut info[c as usize];
+        let e = &mut info[c];
         e.faces += 1;
         e.zero_area &= zero_area(p);
         let a = area2(p);
@@ -277,7 +286,7 @@ fn anchored(
         .iter()
         .zip(&c.of)
         .filter(|(_, k)| {
-            let e = &c.info[**k as usize];
+            let e = &c.info[**k];
             !e.zero_area && select(e)
         })
         .map(|(t, _)| *t)
@@ -291,7 +300,7 @@ fn lines(c: &Components) -> Vec<[u32; 3]> {
     c.faces
         .iter()
         .zip(&c.of)
-        .filter(|(_, k)| c.info[**k as usize].zero_area)
+        .filter(|(_, k)| c.info[**k].zero_area)
         .map(|(t, _)| *t)
         .collect()
 }
@@ -322,10 +331,11 @@ fn stand_ins(merged: &Merged, specks: &[[u32; 3]], budget: usize) -> Vec<[u32; 3
     let extent = (0..3).map(|k| hi[k] - lo[k]).fold(0., f64::max).max(1e-6);
     let mut h = extent / 1024.;
     loop {
-        let mut best: HashMap<[i64; 3], ([u32; 3], f64)> = HashMap::default();
+        let mut best: HashMap<[u64; 3], ([u32; 3], f64)> = HashMap::default();
         for t in specks {
             let c = centroid(t);
-            let key: [i64; 3] = std::array::from_fn(|k| ((c[k] - lo[k]) / h).floor() as i64);
+            // Voxel indices as the bits of exact non-negative integers (c >= lo, h > 0).
+            let key: [u64; 3] = std::array::from_fn(|k| ((c[k] - lo[k]) / h).floor().to_bits());
             let a = area2(t.map(|v| merged.positions[v as usize]));
             let e = best.entry(key).or_insert((*t, -1.));
             if a > e.1 {
@@ -355,7 +365,7 @@ fn specks(
         .iter()
         .zip(&c.of)
         .filter(|(_, k)| {
-            let e = &c.info[**k as usize];
+            let e = &c.info[**k];
             !e.zero_area && e.faces < size
         })
         .map(|(t, _)| *t)
@@ -415,7 +425,7 @@ pub(crate) fn reduce(
         children_error,
         input,
         stopping,
-    );
+    )?;
     dropped(&merged, &output, &mut built);
     Ok(Some((built, facts)))
 }
@@ -424,25 +434,17 @@ pub(crate) fn reduce(
 /// canonical key, as the validators recount them) that the output holds no vertex of: their
 /// count and diameter in the receipts, and their faces for S2 to measure into G.
 fn dropped(merged: &Merged, output: &[[u32; 3]], built: &mut Built) {
-    let mut parent: Vec<u32> = (0..merged.positions.len() as u32).collect();
-    for t in &merged.triangles {
-        for k in 1..3 {
-            let (a, b) = (find(&mut parent, t[0]), find(&mut parent, t[k]));
-            if a != b {
-                parent[a.max(b) as usize] = a.min(b);
-            }
-        }
-    }
+    let mut parent = roots(merged.positions.len(), &merged.triangles);
     let mut kept = vec![false; merged.positions.len()];
     for &v in output.iter().flatten() {
-        let r = find(&mut parent, v);
-        kept[r as usize] = true;
+        let r = find(&mut parent, v as usize);
+        kept[r] = true;
     }
-    let mut bounds: HashMap<u32, ([f64; 3], [f64; 3])> = HashMap::default();
+    let mut bounds: HashMap<usize, ([f64; 3], [f64; 3])> = HashMap::default();
     let change = &mut built.change;
     for t in &merged.triangles {
-        let r = find(&mut parent, t[0]);
-        if kept[r as usize] {
+        let r = find(&mut parent, t[0] as usize);
+        if kept[r] {
             continue;
         }
         let p = t.map(|v| merged.positions[v as usize]);
@@ -536,7 +538,13 @@ fn assemble(
     children_error: f64,
     input: usize,
     stopping: StoppingBound,
-) -> Built {
+) -> Result<Built, JobError> {
+    let too_many = || {
+        JobError::new(
+            crate::JobErrorKind::InvalidState,
+            "quick tile vertices or input exceed u32",
+        )
+    };
     let mut remap = vec![u32::MAX; merged.keys.len()];
     let mut geometry = TileGeometry {
         key: tile,
@@ -554,18 +562,20 @@ fn assemble(
         lease: None,
     };
     for t in output {
-        geometry.triangles.push(t.map(|v| {
+        let mut out = [0u32; 3];
+        for (o, &v) in out.iter_mut().zip(t) {
             let slot = &mut remap[v as usize];
             if *slot == u32::MAX {
-                *slot = geometry.positions.len() as u32;
+                *slot = u32::try_from(geometry.positions.len()).map_err(|_| too_many())?;
                 geometry.ells.push(merged.ells[v as usize]);
                 geometry.positions.push(merged.positions[v as usize]);
             }
-            *slot
-        }));
+            *o = *slot;
+        }
+        geometry.triangles.push(out);
     }
     let vertices = geometry.positions.len();
-    Built {
+    Ok(Built {
         locked: vec![true; vertices],
         generated: Vec::new(),
         stopping,
@@ -576,7 +586,7 @@ fn assemble(
             0.
         },
         children_error,
-        input_triangles: input as u32,
+        input_triangles: u32::try_from(input).map_err(|_| too_many())?,
         protected_faces: 0,
         retries: 0,
         last_resort: true,
@@ -594,7 +604,7 @@ fn assemble(
         change: Default::default(),
         controls: Default::default(),
         geometry,
-    }
+    })
 }
 
 #[cfg(test)]

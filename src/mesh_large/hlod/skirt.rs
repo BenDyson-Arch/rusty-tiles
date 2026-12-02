@@ -19,7 +19,7 @@ use super::{
     interfaces::{key, Key},
     store::TileGeometry,
 };
-use crate::{mesh_large::leaves::geometry::LatticePlan, JobError};
+use crate::{mesh_large::leaves::geometry::LatticePlan, JobError, JobErrorKind};
 use rustc_hash::{FxHashMap as HashMap, FxHashSet as HashSet};
 
 /// Border edges per fan run.
@@ -190,17 +190,21 @@ pub(crate) fn hang(
             continue;
         }
         room -= need;
-        let mut down = |v: u32, tile: &mut TileGeometry| -> u32 {
-            *lower.entry(v).or_insert_with(|| {
-                let q = bottoms[&v].unwrap_or(tile.positions[v as usize]);
-                tile.positions.push(q);
-                tile.ells.push(tile.ells[v as usize]);
-                let w = (tile.positions.len() - 1) as u32;
-                skirt.pairs.push((v, w));
-                w
-            })
+        let mut down = |v: u32, tile: &mut TileGeometry| -> Result<u32, JobError> {
+            if let Some(&w) = lower.get(&v) {
+                return Ok(w);
+            }
+            let w = u32::try_from(tile.positions.len()).map_err(|_| {
+                JobError::new(JobErrorKind::InvalidState, "skirt vertices exceed u32")
+            })?;
+            let q = bottoms[&v].unwrap_or(tile.positions[v as usize]);
+            tile.positions.push(q);
+            tile.ells.push(tile.ells[v as usize]);
+            lower.insert(v, w);
+            skirt.pairs.push((v, w));
+            Ok(w)
         };
-        let mut run_bottom = down(edges[chain[0]].0, tile);
+        let mut run_bottom = down(edges[chain[0]].0, tile)?;
         for (k, &e) in chain.iter().enumerate() {
             let (a, b, face) = edges[e];
             let r = tile.representative[face];
@@ -208,7 +212,7 @@ pub(crate) fn hang(
             tile.triangles.push([b, a, run_bottom]);
             tile.representative.push(r);
             if (k + 1) % FAN == 0 || k + 1 == n {
-                let next = down(b, tile);
+                let next = down(b, tile)?;
                 tile.triangles.push([b, run_bottom, next]);
                 tile.representative.push(r);
                 run_bottom = next;

@@ -2479,7 +2479,8 @@ struct QuickBuilt {
     border_points: u64,
     dropped_component_to_proxy: f64,
     surface: usize,
-    skirt_faces: usize,
+    surface_triangles: u32,
+    skirt_faces: u32,
     /// Bottom corners, after every surface vertex.
     skirt_bottoms: usize,
     skirt_length: f64,
@@ -2566,12 +2567,14 @@ fn quick_build(
             (skirt_faces, skirt_bottoms, skirt_length) = (0, 0, 0.);
         }
     }
+    let count = |n: usize| u32::try_from(n).map_err(|_| state("quick tile faces exceed u32"));
     let quick = QuickBuilt {
         facts,
         border_points: border.len() as u64,
         dropped_component_to_proxy: built.change.receipt.dropped_component_to_proxy,
         surface,
-        skirt_faces,
+        surface_triangles: count(surface)?,
+        skirt_faces: count(skirt_faces)?,
         skirt_bottoms,
         skirt_length,
     };
@@ -3174,7 +3177,7 @@ fn build_tile(
             recovery: recovery.is_some(),
             quick: quick_built
                 .as_ref()
-                .map(|q| (q.surface as u32, q.skirt_length)),
+                .map(|q| (q.surface_triangles, q.skirt_length)),
         },
         settings.mutation,
     )?;
@@ -3249,8 +3252,10 @@ fn build_tile(
         children_error: built.children_error,
         simplifier_error: built.simplifier_error,
         encode_displacement: encoded.displacement,
-        primitives: tile.primitives.len() as u32,
-        gltf_primitives: encoded.gltf_primitives as u32,
+        primitives: u32::try_from(tile.primitives.len())
+            .map_err(|_| state("coarse primitives exceed u32"))?,
+        gltf_primitives: u32::try_from(encoded.gltf_primitives)
+            .map_err(|_| state("coarse glTF primitives exceed u32"))?,
         triangles: tile.triangles.len() as u32,
         input_triangles: built.input_triangles,
         stopping_bound: built.stopping,
@@ -3318,8 +3323,8 @@ fn build_tile(
                 .max
                 .max(measurement.proxy_to_source.controls.max),
             border_points: q.border_points,
-            surface_triangles: q.surface as u32,
-            skirt_faces: q.skirt_faces as u32,
+            surface_triangles: q.surface_triangles,
+            skirt_faces: q.skirt_faces,
             skirt_length: q.skirt_length,
         }),
     };
