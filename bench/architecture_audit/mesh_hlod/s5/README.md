@@ -376,6 +376,12 @@ every edge of the arc. Directed incidences are counted, never reduced to a mask
 those faces matched, one to one, to a descendant source face running the same way
 on every source edge it stands for, with its third corner on the same side of the
 edge (exact acute wedge): a count of unrelated pages licenses nothing (review 2).
+An edge no descendant leaf holds and the tile's own border does not contract may be a
+descendant's delivered chord kept inside the tile (siblings contract their shared arc
+and their parent holds both sides). It stands for that chord's arc: every arc a
+descendant delivers it for must back it in this way, and one must exist. Both
+validators decide it once every tile's arcs are derived (native: as the descendant's
+border is derived in the preorder replay).
 Without that correspondence it keeps the other direction and its same-direction
 faces lie on distinct sides: the exact sign of |d|^2 (u.w) - (u.d)(w.d) (d the
 edge, u and w towards the third corners) is never positive, so no acute wedge, and
@@ -445,9 +451,12 @@ frontier (with multiplicity) are compared exactly; logical depths must be intege
 (`borderAudit`). `--producer-report` compares the run report's sidecar hash and
 bytes.
 
-`border_controls.py` builds a literal two-cell fixture with an honest sidecar: 13
-positives and 46 named mutants, including every review-1, -2 and -3 reproducer (geometry: both validators where the archive shows
-it; sidecar lies and topology receipts: oracle, while native passes). Review 4's
+`border_controls.py` builds a literal two-cell fixture with an honest sidecar: 16
+positives and 57 named mutants, including every review-1, -2 and -3 reproducer (geometry: both validators where the archive shows
+it; sidecar lies and topology receipts: oracle, while native passes). `chord-inside`
+gives the two cells a content parent holding their contracted arc's chord inside it,
+with a closed two-page book on every arc edge; `-extra` adds a page on the chord and
+`-undelivered` has the parent contract the arc itself (both `interfaceWinding`). Review 4's
 kernel witnesses run first: the two-triangle grid whose float early-out
 under-reported the exact maximum, and 1,024- and 8,192-face fans whose domain
 flood must stay linear and charged. Also run is a contracted bump sheet, baked by
