@@ -570,9 +570,12 @@ mod tests {
     }
 
     /// A stuck vertex v on chord a-b nearer a, where the faces holding b are only
-    /// (a, b, v): snapping v to a degenerates the chord's only face, so N3 refuses (the
-    /// cell is omitted and reported). Resuming the collapse first moves v onto b instead,
-    /// which keeps the chord, and N3 then publishes it.
+    /// (a, v, b), which runs like the arc a-v-b: snapping v to a degenerates the chord's
+    /// only face, so N3 refuses (the cell is omitted and reported). Resuming the collapse
+    /// first moves v onto b instead, which keeps the chord, and N3 then publishes it. The
+    /// kept face (a, b, x) runs a -> b, which every arc edge witnesses; an ear (a, b, v)
+    /// running against the arc would leave v-b without that direction, and the chord is
+    /// licensed by its arc, not by the ear's base.
     #[test]
     fn a_snap_that_removes_a_chords_only_face_is_refused() {
         let positions = vec![
@@ -586,7 +589,7 @@ mod tests {
             .iter()
             .map(|p: &[f32; 3]| p.map(f32::to_bits))
             .collect();
-        let triangles = vec![[0, 1, 2], [0, 2, 3], [2, 4, 3]];
+        let triangles = vec![[0, 2, 1], [0, 2, 3], [2, 4, 3]];
         let first = crate::mesh_large::hlod::store::SourcePrimitive {
             node: 0,
             mesh: 0,
