@@ -13,3 +13,8 @@
   reversed twin), the old licence let a coarse tile deliver both directions on the chord,
   and `validate` refused it (`interfaceWinding: decoded chord direction is not witnessed
   along its source arc`).
+- HLOD: at a last resort, a cell's seam ownership no longer licenses a border chord whose
+  source arc runs both ways (the inside flips at a contracted vertex, so the arc licenses
+  the chord in neither direction). It was taken for a new seam edge, and the coarse tile
+  delivered a face on it that `validate` refused (`interfaceWinding: decoded chord
+  direction is not witnessed along its source arc`).

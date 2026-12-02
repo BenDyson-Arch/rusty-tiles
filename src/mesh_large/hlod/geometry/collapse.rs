@@ -627,8 +627,15 @@ impl<'a> State<'a> {
 
     /// The guard's licence for directed edge `a -> b` between two shared points: its
     /// count in the contracted source (`Problem::shared`), or none when the source has the
-    /// edge in neither direction and this cell owns the new segment (N1, stage 1).
+    /// edge in neither direction and this cell owns the new segment (N1, stage 1). A
+    /// required chord whose complete arc licenses neither direction is listed at 0 both
+    /// ways: it is not new, and ownership does not license it (as the fold guard).
     fn shared_licence(&self, a: u32, b: u32) -> Option<u32> {
+        let listed = self
+            .p
+            .shared
+            .as_ref()
+            .is_some_and(|shared| shared.contains_key(&(a, b)) || shared.contains_key(&(b, a)));
         let count = |a: u32, b: u32| match &self.p.shared {
             Some(shared) => shared.get(&(a, b)).copied().unwrap_or(0),
             None => self
@@ -639,7 +646,7 @@ impl<'a> State<'a> {
                 .max(u32::from(self.p.segments.contains(&(a.min(b), a.max(b))))),
         };
         let (ab, ba) = (count(a, b), count(b, a));
-        if ab == 0 && ba == 0 && self.p.owns_segment.is_some_and(|own| own(a, b)) {
+        if ab == 0 && ba == 0 && !listed && self.p.owns_segment.is_some_and(|own| own(a, b)) {
             None
         } else {
             Some(ab)
@@ -1980,6 +1987,27 @@ mod tests {
             work_limit: u64::MAX,
             cancel: None,
         }
+    }
+
+    /// N1's seam ownership licenses only a segment the source lacks entirely. A required
+    /// chord whose complete arc licenses neither direction is listed at 0 both ways: owned
+    /// or not, it stays unlicensed (validation would refuse any face on it).
+    #[test]
+    fn an_owned_chord_listed_at_zero_stays_unlicensed() {
+        let (positions, triangles) = fan_of_shared_points();
+        let keys: Vec<Key> = positions.iter().map(|p| key(*p)).collect();
+        let own = |_: u32, _: u32| true;
+        let mut p = problem(&positions, &triangles, &keys, false);
+        p.owns_segment = Some(&own);
+        p.shared = Some(HashMap::default());
+        assert_eq!(
+            State::new(&p).shared_licence(0, 2),
+            None,
+            "a new owned segment"
+        );
+        p.shared = Some([((0, 2), 0), ((2, 0), 0)].into_iter().collect());
+        assert_eq!(State::new(&p).shared_licence(0, 2), Some(0));
+        assert_eq!(State::new(&p).shared_licence(2, 0), Some(0));
     }
 
     /// Positions, triangles, classes and shared points of a collapse fixture.
