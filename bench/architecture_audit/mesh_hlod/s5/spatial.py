@@ -454,27 +454,30 @@ class Store:
                     edge_counts[tuple(sorted((a,b)))]+=1
                     directed[a,b]+=1
             if t['children']:
-                max_triangles=max(max_triangles,triangles)
+                # A quick tile's store holds its surface; its skirt faces count here too.
+                max_triangles=max(max_triangles,triangles+t.get('skirtFaces',0))
             self.db.executemany('INSERT INTO rendered_borders VALUES (?,?,?)',
                 ((int(t['id']),packed_point(a),packed_point(b)) for (a,b),n in edge_counts.items() if n==1))
             cache={}
             def canonical(p):
                 if p not in cache:cache[p]=self.canonical_xyz(p)
                 return cache[p]
+            quick='quick' in t
             if t['children']:
-                # D11: coarse borders are arcs between retained exact vertices.
-                arcs=borders.tile_border(self,t,vertices,directed,require,d11)
+                # D11: coarse borders are arcs between retained exact vertices. A quick
+                # tile has no border contract (quick.py): no arcs, no seam owner.
+                arcs={} if quick else borders.tile_border(self,t,vertices,directed,require,d11)
                 # A2: a declared last resort recounts its fold faces; from stage 2
                 # they are admitted (last_resort.py).
                 declaration=getattr(self,'last_resort',{}).get(int(t['id']))
                 if declaration is None or not declaration[2]:
                     borders.folds(self,t,directed,arcs,require,surface)
                 import last_resort
-                last_resort.check(self,t,surface,directed,arcs,require,declaration)
+                last_resort.check(self,t,surface,directed,arcs,require,declaration,seam_owner=not quick)
             for kind,a,b in self.db.execute('SELECT kind,a,b FROM requirements WHERE tile=? ORDER BY kind DESC',(int(t['id']),)):
                 self.work.charge()
                 if t['children'] and kind<2:
-                    points+=kind==0;segments+=kind==1
+                    points+=kind==0 and not quick;segments+=kind==1 and not quick
                 elif kind==0:
                     points+=1
                     require(canonical(a) in vertices,'interfacePoints',t['id'])

@@ -2599,9 +2599,8 @@ fn build_tile(
     keep: bool,
 ) -> Done {
     let (captured, settings, check) = (job.input.captured, &job.input.settings, job.check);
-    // `--coarseMode quick` builds every coarse cell quick; root recovery keeps its own
-    // builds.
-    let quick = settings.coarse == CoarseMode::Quick && !closed.recover;
+    // `--coarseMode quick` builds every coarse cell quick (it has no root recovery).
+    let quick = settings.coarse == CoarseMode::Quick;
     // The splits a build reads (its own chords' among them), compared at settle.
     let mut kept = Kept {
         local: overlay.clone(),
@@ -3029,7 +3028,12 @@ fn build_tile(
         };
         // The root has no parent to pass a stand-in to.
         let root = closed.ownership_root || job.borders.publication_depth(closed.key)? == 0;
-        if settings.mutation.recovery_v2() && !closed.recover && !closed.v2_off && !root {
+        if settings.mutation.recovery_v2()
+            && settings.coarse == CoarseMode::Ideal
+            && !closed.recover
+            && !closed.v2_off
+            && !root
+        {
             // Root recovery v2: pass up the stand-in and the published frontier.
             kept.frontier = children
                 .iter()
@@ -3726,13 +3730,19 @@ fn walk(
                     .children
                     .iter()
                     .any(|c| omitted_ids.borrow().contains(c));
+                // Quick mode has no root recovery: a recovered root is an ideal build,
+                // which cannot stand over quick children. An omitted quick cell's
+                // ancestors are omitted.
                 let root = settings.mutation.recovery()
+                    && settings.coarse == CoarseMode::Ideal
                     && (pending[i].ownership_root
                         || job.borders.publication_depth(pending[i].key)? == 0);
                 // Root recovery v2: with every omitted child's stand-in ready, the cell
                 // builds its own stand-in (or, at the root, the recovered root) over the
                 // published frontier below it, in rank order.
-                let v2 = settings.mutation.recovery_v2() && !v2_off.get();
+                let v2 = settings.mutation.recovery_v2()
+                    && settings.coarse == CoarseMode::Ideal
+                    && !v2_off.get();
                 let v2_frontier = if has_omission
                     && v2
                     && pending[i].children.iter().all(|c| !ready[c].is_empty())

@@ -7806,4 +7806,10 @@ fn quick_mode_declares_skirted_coarse_tiles_over_the_same_leaves() {
         }
     }
     assert!(skirted > 0);
+    // Both bakes publish and validate (the quick class for the quick one).
+    for (name, dir) in [("ideal", &ideal), ("quick", &quick)] {
+        let at = work.path().join(format!("publish-{name}"));
+        fs::create_dir_all(&at).unwrap();
+        published_and_valid(name, dir, &at);
+    }
 }

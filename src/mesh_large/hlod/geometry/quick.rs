@@ -596,3 +596,152 @@ fn assemble(
         geometry,
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::mesh_large::hlod::store::SourcePrimitive;
+
+    const KEY: TileKey = TileKey {
+        first: 0,
+        end: 1,
+        depth: 0,
+        leaf_begin: 0,
+        leaf_end: 1,
+    };
+
+    fn child(positions: Vec<[f32; 3]>, triangles: Vec<[u32; 3]>) -> TileGeometry {
+        TileGeometry {
+            key: KEY,
+            ells: vec![0; positions.len()],
+            positions,
+            representative: vec![0; triangles.len()],
+            triangles,
+            primitives: vec![SourcePrimitive {
+                node: 0,
+                mesh: 0,
+                primitive: 0,
+                expanded_ordinal: 0,
+                material: u32::MAX,
+            }],
+            interface: Vec::new(),
+            geometric_error: 0.,
+            published_error: 0.,
+            surface_error: 0.,
+            decoded_override: Vec::new(),
+            texture: Default::default(),
+            lease: None,
+        }
+    }
+
+    /// An n x n grid sheet of unit cells (2 n^2 faces), bumpy so it does not collapse to
+    /// two triangles, at x offset `x0`.
+    fn sheet(n: u32, x0: f32) -> TileGeometry {
+        let mut positions = Vec::new();
+        for i in 0..=n {
+            for j in 0..=n {
+                let h = ((i * 7 + j * 13) % 5) as f32 * 0.1;
+                positions.push([x0 + i as f32, h, j as f32]);
+            }
+        }
+        let mut triangles = Vec::new();
+        for i in 0..n {
+            for j in 0..n {
+                let v = i * (n + 1) + j;
+                triangles.push([v, v + 1, v + n + 1]);
+                triangles.push([v + 1, v + n + 2, v + n + 1]);
+            }
+        }
+        child(positions, triangles)
+    }
+
+    /// `count` separate small triangles (each its own component) on a row beside the sheet.
+    fn specks(count: u32) -> TileGeometry {
+        let mut positions = Vec::new();
+        let mut triangles = Vec::new();
+        for k in 0..count {
+            let x = 200. + (k % 100) as f32 * 2.;
+            let z = (k / 100) as f32 * 2.;
+            let v = positions.len() as u32;
+            positions.extend([[x, 0., z], [x + 0.5, 0., z], [x, 0., z + 0.5]]);
+            triangles.push([v, v + 1, v + 2]);
+        }
+        child(positions, triangles)
+    }
+
+    fn ok() -> Result<(), JobError> {
+        Ok(())
+    }
+
+    #[test]
+    fn every_component_keeps_its_anchor_face() {
+        let children = [sheet(30, 0.), specks(20)];
+        let (built, facts) = reduce(KEY, &children, 400, 500, &ok).unwrap().unwrap();
+        assert_eq!(facts.path, Path::Anchored);
+        assert_eq!(facts.components, 21);
+        assert!(built.geometry.triangles.len() <= 400);
+        // Every speck survives: nothing is dropped.
+        assert_eq!(built.topology.dropped_components, 0);
+        assert!(built.change.dropped.is_empty());
+        assert!(built.locked.iter().all(|l| *l));
+    }
+
+    #[test]
+    fn too_many_specks_become_one_face_per_voxel_and_the_rest_are_declared_drops() {
+        let children = [sheet(30, 0.), specks(3000)];
+        let (built, facts) = reduce(KEY, &children, 1000, 1100, &ok).unwrap().unwrap();
+        assert_eq!(facts.path, Path::Specks8);
+        let faces = built.geometry.triangles.len();
+        assert!(faces <= 1000, "{faces}");
+        // Each speck is one face: kept as a stand-in or dropped whole, and every dropped
+        // face is handed to S2.
+        let kept_specks = built
+            .geometry
+            .triangles
+            .iter()
+            .filter(|t| built.geometry.positions[t[0] as usize][0] >= 200.)
+            .count() as u64;
+        assert!(kept_specks > 0 && kept_specks <= 250, "{kept_specks}");
+        assert_eq!(built.topology.dropped_components, 3000 - kept_specks);
+        assert_eq!(built.change.dropped.len() as u64, 3000 - kept_specks);
+        assert_eq!(built.change.receipt.dropped_components, 3000 - kept_specks);
+    }
+
+    #[test]
+    fn a_zero_area_component_passes_through_as_a_line() {
+        // Three collinear faces on distinct points (a line), far from the sheet.
+        let line = child(
+            vec![
+                [500., 0., 0.],
+                [501., 0., 0.],
+                [502., 0., 0.],
+                [503., 0., 0.],
+            ],
+            vec![[0, 1, 2], [1, 2, 3], [0, 2, 3]],
+        );
+        let children = [sheet(20, 0.), line];
+        let (built, facts) = reduce(KEY, &children, 200, 300, &ok).unwrap().unwrap();
+        assert_eq!(facts.path, Path::Anchored);
+        assert_eq!(facts.zero_area_components, 1);
+        let g = &built.geometry;
+        let on_line = g
+            .triangles
+            .iter()
+            .filter(|t| t.iter().all(|&v| g.positions[v as usize][0] >= 500.))
+            .count();
+        assert_eq!(on_line, 3);
+        assert_eq!(built.topology.dropped_components, 0);
+    }
+
+    #[test]
+    fn collinear_and_coincident_corners_have_zero_area_exactly() {
+        assert!(zero_area([[0., 0., 0.], [1., 1., 1.], [3., 3., 3.]]));
+        assert!(zero_area([[1., 2., 3.]; 3]));
+        assert!(!zero_area([[0., 0., 0.], [1., 0., 0.], [0., 1e-30, 0.]]));
+        assert!(!zero_area([
+            [0.1, 0.2, 0.3],
+            [0.4, 0.5, 0.6],
+            [0.7, 0.8, 0.900_001]
+        ]));
+    }
+}

@@ -621,8 +621,71 @@ it is deterministic for every `--jobs`.
 
 Leaves are the exact tiles. Each occupied cell above them publishes one coarse
 tile built from its children, unless the cell is
-[omitted](#hierarchy-and-cracks). This is the only coarse-tile method; there is
-no selector.
+[omitted](#hierarchy-and-cracks). `--coarseMode` (Python `coarse_mode`) selects
+how coarse tiles are built; leaves are byte for byte the same either way.
+
+- **`ideal`** (the default): exact shared borders between coarse tiles, as
+  described in the sections below. A cell it cannot build is omitted.
+- **`quick`**: each cell's children reduced to the cap with no shared-border
+  contract, skirted where they meet their neighbours
+  ([quick coarse tiles](#quick-coarse-tiles)).
+
+### Quick coarse tiles
+
+`mesh --coarseMode quick` builds every coarse tile from its children's surfaces
+alone. A coarse tile is for viewing a dense mesh from afar, so it keeps the
+shape within its published geometric error and leaves exact seams to the
+leaves.
+
+- **Reduction.** The children are welded by decoded position. Their faces are
+  taken once each: a reversed twin or a repeated face counts once. They are
+  reduced with meshopt to 90 % of the 8,192-triangle cap, keeping the rest for
+  the skirt. Every connected component keeps its largest face, so no part of
+  the surface vanishes. Where there are too many components for that, small
+  components (under 8, 32, 128, then 512 faces) are represented by one original
+  face per occupied voxel. If anchoring still cannot fit, the cell is reduced
+  with nothing kept, and finally by vertex clustering. Components whose faces
+  all have zero area (lines) pass through unchanged.
+- **Honest G.** A quick tile's geometric error is measured and certified on
+  its surface exactly as for an ideal tile, against the same source, and is at
+  least its children's. Every source face is measured, including faces of
+  zero area. A component made only of faces whose corners coincide (a point)
+  cannot be represented by any face; if it lies far from the rest, its distance
+  sets G for the tile and every ancestor. To find such data before baking,
+  check `topology.components` and `topology.degenerate_triangles` in
+  [`mesh-inspect`](#check-a-source-before-baking), and clean the source.
+- **Skirts.** Where the tile's surface ends at an edge whose corners are shared
+  with a neighbouring cell, a skirt hangs from the edge: one triangle per edge to
+  a bottom corner shared by a run of four edges, and one connector between runs.
+  Each corner hangs against its faces' average normal (downwards on terrain)
+  by at most 2 G, its bottom on the leaf lattice. Two neighbouring tiles each lie
+  within their own G of the source, so their borders are at most 2 G apart, and
+  the larger-G tile's skirt spans that gap. Skirts never hang under the data's
+  own holes or boundary, and they are not measured, certified or passed to the
+  parent.
+- **Declaration.** Each quick payload declares
+  `asset.extras.rustyTiles.coarse = {"mode": "quick", "surfaceTriangles": n,
+  "skirtLength": L}`: its first `n` triangles (in scene, primitive and index
+  order) are the surface, the rest are the skirt, and every skirt corner lies
+  within `L` (at most 2 G) of the surface's border. Quick tiles also declare
+  `lastResort` stage 3 and their `droppedComponents`, which `validate` recounts
+  on the surface. See [quick tiles in VALIDATION.md](VALIDATION.md).
+- **Positions.** Every quick vertex is published at its leaf-canonical position,
+  so a quick tile's points are its children's.
+- **Omission.** A quick cell is omitted only if even vertex clustering cannot
+  bring it under the cap, which no measured input has done. Its ancestors are
+  then omitted too: quick mode has no root recovery, since a recovered root is
+  an ideal build and cannot stand over quick children.
+- **What it costs.** On the public measurements so far, quick omits no cell
+  where ideal omitted some, builds coarse levels several times faster, and adds
+  a few percent of archive bytes (skirts and canonical positions). Same-depth
+  gaps between quick neighbours are a few pixels at their switch distance,
+  covered by the skirts; ideal's are zero.
+- **Diagnostics.** The run report's `hlod_geometry` facts gain `quick`: quick
+  tiles by reduction path, surface and skirt triangles, tiles without a border
+  contract (no skirt), dropped components, the largest G per depth, and the 16
+  tiles whose G rose most above their children's, each with what it dropped and
+  how far S2 found it from the source each way. Nothing in it is a coordinate.
 
 ### Hierarchy and cracks
 
@@ -1550,7 +1613,7 @@ projected = rusty_tiles.mesh_to_tileset(
 print(result.report["triangles"], result.diagnostics["leaf_delivery"]["jobs"])
 ```
 
-`mesh_to_tileset(input, output, *, profile="balanced", jobs=None,
+`mesh_to_tileset(input, output, *, profile="balanced", coarse_mode="ideal", jobs=None,
 scratch_dir=None, memory_budget_bytes=None, report_path=None, anchor=None,
 orientation_xyzw=None,
 scene_offset=None, source_crs=None, source_axes=None, source_offset=None,
@@ -1804,7 +1867,8 @@ Each stage's `facts`:
   2: N2; 3: N3), `last_resort_records` (as in the diagnostics: every tile a
   retry published), `fold_faces`,
   `scratch_peak_bytes` and `scratch_bound_bytes` (the coarse stage's),
-  `lease_peak_bytes` and `walk_utilisation` (as in the diagnostics);
+  `lease_peak_bytes` and `walk_utilisation` (as in the diagnostics), and with
+  `--coarseMode quick`, `quick` ([quick coarse tiles](#quick-coarse-tiles));
 - `archive`: `tiles`, `archive_bytes`, `peak_held_records`,
   `run_scratch_peak_bytes` and `run_scratch_bound_bytes`.
 

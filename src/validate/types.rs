@@ -419,6 +419,15 @@ pub struct InterfaceCensus {
     /// Present only when requested ([`ValidationRequest::coarse_crossings`]).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub coarse_crossings: Option<CoarseCrossingCensus>,
+    /// Quick coarse tiles (`mesh --coarseMode quick`, `quickDeclaration`) and the skirt faces
+    /// their payloads publish after the surface; both absent without a quick tile.
+    #[serde(skip_serializing_if = "is_zero")]
+    pub quick_tiles: u64,
+    #[serde(skip_serializing_if = "is_zero")]
+    pub quick_skirt_faces: u64,
+}
+fn is_zero(n: &u64) -> bool {
+    *n == 0
 }
 /// The validation's scratch use, reported whenever any spill file was written.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]

@@ -34,7 +34,7 @@ Converter inputs and outputs are filesystem paths (`str` or `os.PathLike`). All 
 
 | Function | Keyword arguments and result |
 | --- | --- |
-| `mesh_to_tileset(input, output, ...)` | `profile="balanced"`, `jobs=None`, `scratch_dir=None`, `memory_budget_bytes=None`, `report_path=None`, `anchor=None`, `orientation_xyzw=None`, `scene_offset=None`, `source_crs=None`, `source_axes=None`, `source_offset=None`, `source_offset_file=None`, `height_offset=None`, `bbox=None`, `polygon=None`, `force=False`, `callback=None`; returns `TilerResult` |
+| `mesh_to_tileset(input, output, ...)` | `profile="balanced"`, `coarse_mode="ideal"`, `jobs=None`, `scratch_dir=None`, `memory_budget_bytes=None`, `report_path=None`, `anchor=None`, `orientation_xyzw=None`, `scene_offset=None`, `source_crs=None`, `source_axes=None`, `source_offset=None`, `source_offset_file=None`, `height_offset=None`, `bbox=None`, `polygon=None`, `force=False`, `callback=None`; returns `TilerResult` |
 | `inspect_mesh(input, ...)` | `mesh_to_tileset`'s keywords without `output`, `report_path`, `bbox` and `polygon`, plus `geojson=None`, `geojson_local=False`, `min_feature_length=5.0`, `forecast=False`; writes no archive and returns `InspectResult`; see [Mesh inspection](#mesh-inspection) |
 | `glb_to_3tz(input, output, ...)` | `anchor=None`, `orientation_xyzw=None`, `scene_offset=None`, `force=False`, `callback=None`; returns `ModelWrapResult` |
 | `model_to_manifest(input, ...)` | `anchor=None`, `orientation_xyzw=None`, `scene_offset=None`, `force=False`, `callback=None`; writes a sibling `tileset.json` and returns `ModelManifestResult` |
@@ -59,7 +59,7 @@ This package contains the standard (portable) build only. It has no imagery or t
 
 ### Streamed local mesh tiler
 
-`mesh_to_tileset(input, output, *, profile="balanced", jobs=None,
+`mesh_to_tileset(input, output, *, profile="balanced", coarse_mode="ideal", jobs=None,
 scratch_dir=None, memory_budget_bytes=None, report_path=None, anchor=None,
 orientation_xyzw=None,
 scene_offset=None, source_crs=None, source_axes=None, source_offset=None, source_offset_file=None,

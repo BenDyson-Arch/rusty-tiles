@@ -476,6 +476,14 @@ class WheelAPI(unittest.TestCase):
         self.assertEqual(a.report, b.report)
         self.assertEqual(list(scratch.iterdir()), [])
         self.assertGreaterEqual(b.diagnostics["leaf_delivery"]["jobs"], 1)
+        self.assertEqual(a.report["coarse_mode"], "ideal")
+        quick = rusty_tiles.mesh_to_tileset(
+            source, self.root / "quick.3tz", jobs=1, coarse_mode="quick",
+        )
+        self.assertEqual(quick.report["coarse_mode"], "quick")
+        with self.assertRaises(rusty_tiles.InvalidRequestError):
+            rusty_tiles.mesh_to_tileset(source, self.root / "bad-mode.3tz", coarse_mode="fast")
+        self.assertFalse((self.root / "bad-mode.3tz").exists())
 
     def test_tiler_source_crs_matches_the_cli_contract(self):
         source = self.root / "projected.glb"

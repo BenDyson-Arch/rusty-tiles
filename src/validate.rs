@@ -3792,6 +3792,8 @@ fn inspect_run(
         .and_then(|c| coarse_normal_warning(&c.coarse_normals))
         .into_iter()
         .collect();
+    // The quick coarse class's checks are listed only when a quick tile is present.
+    let quick = census.as_ref().is_some_and(|c| c.quick_tiles > 0);
     let report = ValidationReport {
         ok: true,
         warnings,
@@ -3821,6 +3823,8 @@ fn inspect_run(
             texture_bound_tiles: c.texture_bound_tiles,
             coarse_normals: coarse_normal_census(&c.coarse_normals),
             coarse_crossings: c.coarse_crossings.as_ref().map(coarse_crossing_census),
+            quick_tiles: c.quick_tiles,
+            quick_skirt_faces: c.quick_skirt_faces,
         }),
         scratch: scratch.is_created().then(|| ScratchReport {
             memory_backed: scratch.memory_backed(),
@@ -3858,6 +3862,12 @@ fn inspect_run(
         .chain(check.hlod_identity.then_some("terminalBorderLock"))
         .chain(check.hlod_identity.then_some("mixedDepthBorderGap"))
         .chain(check.hlod_identity.then_some("descendantRecovery"))
+        .chain(
+            quick
+                .then_some(["quickDeclaration", "quickSkirt", "quickRegion"])
+                .into_iter()
+                .flatten(),
+        )
         .map(String::from)
         .collect(),
         not_inspected: check.not_inspected.into_iter().collect(),

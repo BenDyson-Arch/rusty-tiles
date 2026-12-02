@@ -922,8 +922,12 @@ class Audit:
                 omitted.append(r)
         used = set()
         self.records = {}
+        # A quick tile (quick.py) has no border contract: no record is required or read, and
+        # a record naming its payload is passed over.
+        quick = {hashlib.sha256(self.archive.read(u)).hexdigest() for t in self.tiles if 'quick' in t
+                 for u in t['contents']}
         for t in self.tiles:
-            if not t['children'] or not t['contents']:
+            if not t['children'] or not t['contents'] or 'quick' in t:
                 continue
             require(len(t['contents']) == 1, 'oracleDomain', f'tile {t["id"]}: D11 audit needs one coarse payload')
             sha = hashlib.sha256(self.archive.read(t['contents'][0])).hexdigest()
@@ -937,8 +941,8 @@ class Audit:
             require(row['depth'] == r['contract']['depth'], 'borderAudit', f'tile {t["id"]}: contract depth')
             self.records[int(t['id'])] = r
             used.add(sha)
-        require(used == set(by_sha), 'borderAudit',
-                f'{len(set(by_sha) - used)} audit records name no delivered coarse payload')
+        require(used == set(by_sha) - quick, 'borderAudit',
+                f'{len(set(by_sha) - quick - used)} audit records name no delivered coarse payload')
         return omitted
 
     # -- per tile ------------------------------------------------------------
