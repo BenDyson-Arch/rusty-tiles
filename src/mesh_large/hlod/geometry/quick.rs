@@ -17,7 +17,7 @@
 //! reduce: in step 1 they pass through unchanged, so a line stays a line and S2 finds it.
 //! From step 2 on they are specks: kept whole while the specks fit their quarter of the
 //! target, else one face per voxel, so that they cannot crowd out the rest.
-use super::{merge, Built, Merged};
+use super::{merge_with, Built, Merged};
 use crate::mesh_large::hlod::store::{StoppingBound, TileGeometry, TileKey};
 use crate::JobError;
 use rustc_hash::{FxHashMap as HashMap, FxHashSet as HashSet};
@@ -260,7 +260,14 @@ fn cluster(
         )
     };
     destination.truncate(count);
-    destination.as_chunks::<3>().0.to_vec()
+    // Clustering collapses faces; only those that were already degenerate pass through.
+    destination
+        .as_chunks::<3>()
+        .0
+        .iter()
+        .copied()
+        .filter(|t| t[0] != t[1] && t[1] != t[2] && t[0] != t[2])
+        .collect()
 }
 
 /// One byte per position: the corners of the anchors of the components `keep` selects.
@@ -397,7 +404,9 @@ pub(crate) fn reduce(
         crate::mesh_large::hlod::cpu_profile::Stage::Simplify,
         children.iter().map(|c| c.triangles.len()).sum(),
     );
-    let merged = merge(children);
+    // Faces whose corners weld onto one or two points stay: a point component is
+    // published as the same degenerate face the leaves publish, so it costs no G.
+    let merged = merge_with(children, true);
     let children_error = children
         .iter()
         .map(|c| c.geometric_error)
@@ -409,7 +418,7 @@ pub(crate) fn reduce(
         components: c.info.len() as u64,
         zero_area_components: c.info.iter().filter(|e| e.zero_area).count() as u64,
     };
-    let (mut output, error, stopping) = if input <= target {
+    let (output, error, stopping) = if input <= target {
         (merged.triangles.clone(), 0., StoppingBound::Input)
     } else {
         let (output, error, path) = ladder(&merged, &c, target, cap, check)?;
@@ -417,7 +426,6 @@ pub(crate) fn reduce(
         (output, error, StoppingBound::TriangleBudget)
     };
     drop(c);
-    output.retain(|t| t[0] != t[1] && t[1] != t[2] && t[0] != t[2]);
     if output.is_empty() || output.len() > cap {
         return Ok(None);
     }
@@ -438,7 +446,15 @@ pub(crate) fn reduce(
 /// canonical key, as the validators recount them) that the output holds no vertex of: their
 /// count and diameter in the receipts, and their faces for S2 to measure into G.
 fn dropped(merged: &Merged, output: &[[u32; 3]], built: &mut Built) {
-    let mut parent = roots(merged.positions.len(), &merged.triangles);
+    // Faces with three distinct vertices only, as the validators recount drops: a lost
+    // point face is measured by S2 like any source face, but is not a component.
+    let faces: Vec<[u32; 3]> = merged
+        .triangles
+        .iter()
+        .copied()
+        .filter(|t| t[0] != t[1] && t[1] != t[2] && t[0] != t[2])
+        .collect();
+    let mut parent = roots(merged.positions.len(), &faces);
     let mut kept = vec![false; merged.positions.len()];
     for &v in output.iter().flatten() {
         let r = find(&mut parent, v as usize);
@@ -446,7 +462,7 @@ fn dropped(merged: &Merged, output: &[[u32; 3]], built: &mut Built) {
     }
     let mut bounds: HashMap<usize, ([f64; 3], [f64; 3])> = HashMap::default();
     let change = &mut built.change;
-    for t in &merged.triangles {
+    for t in &faces {
         let r = find(&mut parent, t[0] as usize);
         if kept[r] {
             continue;

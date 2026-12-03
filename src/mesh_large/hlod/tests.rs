@@ -7855,3 +7855,34 @@ fn quick_cells_need_no_bounded_contract() {
         .all(|r| r["quick"]["borderPoints"].as_u64() > Some(0)));
     published_and_valid("quick without contracts", &dir, work.path());
 }
+
+/// A point component (a source face whose corners coincide) far from the rest: the quick
+/// tiles over it keep the same degenerate face the leaf publishes, so its distance does
+/// not set their G (S2 still measures it), and the archive validates.
+#[test]
+fn a_far_point_component_does_not_set_quick_g() {
+    let work = tempfile::tempdir().unwrap();
+    let mut source = sheet();
+    // Three faces of one point each, 40 m above the sheet's far corner.
+    source.push(Mesh {
+        positions: vec![[95., 40., 95.]; 9],
+        indices: (0..9).collect(),
+        color: [0.5, 0.5, 0.5, 1.],
+    });
+    let input = write_gltf(&work.path().join("src"), &source);
+    let dir = stage(
+        &input,
+        &work.path().join("quick"),
+        &Run {
+            coarse: CoarseMode::Quick,
+            ..Run::default()
+        },
+    )
+    .unwrap_or_else(|f| panic!("{}", f.error));
+    let worst = rows(&dir.join("proxies.jsonl"))
+        .iter()
+        .map(|r| r["constructionError"].as_f64().unwrap())
+        .fold(0., f64::max);
+    assert!(worst < 20., "a coarse tile's G reaches the point: {worst}");
+    published_and_valid("far point", &dir, work.path());
+}

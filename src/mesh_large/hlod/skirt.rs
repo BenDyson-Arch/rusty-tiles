@@ -51,6 +51,10 @@ fn cross(a: V3, b: V3) -> V3 {
 fn norm(a: V3) -> f64 {
     (a[0] * a[0] + a[1] * a[1] + a[2] * a[2]).sqrt()
 }
+fn distinct(t: &[u32; 3]) -> bool {
+    t[0] != t[1] && t[1] != t[2] && t[0] != t[2]
+}
+
 /// The distance between two f32 points, in f64: what validators recompute.
 pub(crate) fn distance(a: [f32; 3], b: [f32; 3]) -> f64 {
     norm(sub(a.map(f64::from), b.map(f64::from)))
@@ -60,7 +64,9 @@ pub(crate) fn distance(a: [f32; 3], b: [f32; 3]) -> f64 {
 /// (`n` edges in runs of [`FAN`]), so the reduction can leave room for it.
 pub(crate) fn need(tile: &TileGeometry, border: &HashSet<Key>) -> usize {
     let mut uses: HashMap<(u32, u32), u32> = HashMap::default();
-    for t in &tile.triangles {
+    // Faces with three distinct vertices only, as validators count open edges (a point or
+    // partly collapsed face passed through from the leaves bounds nothing).
+    for t in tile.triangles.iter().filter(|t| distinct(t)) {
         for k in 0..3 {
             let (a, b) = (t[k], t[(k + 1) % 3]);
             *uses.entry((a.min(b), a.max(b))).or_default() += 1;
@@ -91,7 +97,9 @@ pub(crate) fn hang(
     }
     let surface = tile.triangles.len();
     let mut uses: HashMap<(u32, u32), u32> = HashMap::default();
-    for t in &tile.triangles {
+    // Faces with three distinct vertices only, as validators count open edges (a point or
+    // partly collapsed face passed through from the leaves bounds nothing).
+    for t in tile.triangles.iter().filter(|t| distinct(t)) {
         for k in 0..3 {
             let (a, b) = (t[k], t[(k + 1) % 3]);
             *uses.entry((a.min(b), a.max(b))).or_default() += 1;

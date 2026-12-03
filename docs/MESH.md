@@ -654,8 +654,10 @@ leaves.
 - **Honest G.** A quick tile's geometric error is measured and certified on
   its surface exactly as for an ideal tile, against the same source, and is at
   least its children's. Every source face is measured, including faces of
-  zero area. A component made only of faces whose corners coincide (a point)
-  cannot be represented by any face; if it lies far from the rest, its distance
+  zero area. A face whose corners coincide (a point) is kept as the same
+  degenerate face the leaves publish, so it is represented and its distance
+  does not set G; where there are too many such components to keep, they are
+  stood in for with the small components, and a lost one far from the rest
   sets G for the tile and every ancestor. To find such data before baking,
   check `topology.components` and `topology.degenerate_triangles` in
   [`mesh-inspect`](#check-a-source-before-baking), and clean the source.

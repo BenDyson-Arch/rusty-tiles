@@ -371,6 +371,12 @@ pub(super) struct Merged {
 }
 
 fn merge(children: &[TileGeometry]) -> Merged {
+    merge_with(children, false)
+}
+
+/// `merge`, keeping the faces whose corners weld onto fewer than three points when
+/// `points` is set (the quick reduction keeps them as the leaves publish them).
+fn merge_with(children: &[TileGeometry], points: bool) -> Merged {
     let _cpu = super::cpu_profile::start(
         super::cpu_profile::Stage::Merge,
         children.iter().map(|c| c.triangles.len()).sum(),
@@ -412,7 +418,7 @@ fn merge(children: &[TileGeometry]) -> Merged {
     // them, unless nothing else is left (then the parent publishes the same zero-area
     // geometry its leaves publish).
     let surface = |t: &[u32; 3]| t[0] != t[1] && t[1] != t[2] && t[0] != t[2];
-    if merged.triangles.iter().any(surface) {
+    if !points && merged.triangles.iter().any(surface) {
         let keep: Vec<bool> = merged.triangles.iter().map(surface).collect();
         let mut i = 0;
         merged.triangles.retain(|_| (keep[i], i += 1).0);
