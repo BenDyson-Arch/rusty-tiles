@@ -2489,6 +2489,10 @@ fn free_contract(job: &Job<'_, '_>, key: TileKey) -> Result<borders::Contract, J
     })
 }
 
+/// The least a quick surface keeps, in quarters of the cap, when it is reduced again to
+/// leave its skirt room: past it the skirt hangs from part of the border.
+const QUICK_SURFACE_FLOOR: usize = 3;
+
 /// A quick cell's build, measured, with its facts.
 struct QuickTile {
     built: geometry::Built,
@@ -2546,12 +2550,12 @@ fn quick_build(
     for _ in 0..2 {
         let need = skirt::need(&built.geometry, &border);
         let surface = built.geometry.triangles.len();
-        if surface + need <= cap || target <= cap / 4 {
+        if surface + need <= cap || target <= QUICK_SURFACE_FLOOR * cap / 4 {
             break;
         }
         target = cap
             .saturating_sub(need + need / 8)
-            .max(cap / 4)
+            .max(QUICK_SURFACE_FLOOR * cap / 4)
             .min(target - 1);
         match geometry::quick::reduce(closed.key, children, target, cap, job.check)? {
             Some((b, f)) => (built, facts) = (b, f),
