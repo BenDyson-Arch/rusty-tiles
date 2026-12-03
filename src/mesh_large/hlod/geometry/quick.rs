@@ -260,7 +260,10 @@ fn cluster(
         )
     };
     destination.truncate(count);
-    // Clustering collapses faces; only those that were already degenerate pass through.
+    // Clustering collapses faces onto fewer corners: every face with a repeated vertex is
+    // dropped, point faces from the input included. Points survive only steps 1 and 2
+    // (passed through, or stood in for); on this last path a lost point is measured into G
+    // like any lost part.
     destination
         .as_chunks::<3>()
         .0
@@ -809,6 +812,22 @@ mod tests {
         let lost = built.topology.dropped_components;
         assert_eq!(built.change.receipt.dropped_components, lost);
         assert!(lost > 0 && lost < 1540, "{lost}");
+    }
+
+    /// Clustering (step 4) keeps no face with a repeated vertex, a point face of the input
+    /// included: points reach a quick tile through steps 1 and 2 only.
+    #[test]
+    fn clustering_drops_point_faces() {
+        let mut tile = sheet(20, 0.);
+        let p = tile.positions.len() as u32;
+        tile.positions.push([500., 0., 0.]);
+        tile.triangles.push([p, p, p]);
+        let out = cluster(&tile.positions, &tile.triangles, None, 100);
+        assert!(!out.is_empty() && out.len() <= 100);
+        assert!(out
+            .iter()
+            .all(|t| t[0] != t[1] && t[1] != t[2] && t[0] != t[2]));
+        assert!(out.iter().all(|t| !t.contains(&p)));
     }
 
     #[test]
