@@ -662,18 +662,30 @@ leaves.
   Each corner hangs against its faces' average normal (downwards on terrain)
   by at most 2 G, its bottom on the leaf lattice. Two neighbouring tiles each lie
   within their own G of the source, so their borders are at most 2 G apart, and
-  the larger-G tile's skirt spans that gap. Skirts never hang under the data's
-  own holes or boundary, and they are not measured, certified or passed to the
-  parent.
-- **Declaration.** Each quick payload declares
+  the larger-G tile's skirt spans that gap. A skirt hangs only from an edge
+  whose two corners are shared border points, so not under the data's own
+  boundary; an edge between two such points that also bounds a hole reaching
+  the cell border does get one, as a short wall into that hole. A cell whose
+  border contract exceeds its row bound has no skirt (counted in the
+  diagnostics). Skirts are not measured, certified or passed to the parent.
+- **Declaration.** The archive's `tileset.json` declares
+  `asset.extras.rustyTiles.coarseMode = "quick"`, and each quick payload declares
   `asset.extras.rustyTiles.coarse = {"mode": "quick", "surfaceTriangles": n,
   "skirtLength": L}`: its first `n` triangles (in scene, primitive and index
   order) are the surface, the rest are the skirt, and every skirt corner lies
-  within `L` (at most 2 G) of the surface's border. Quick tiles also declare
+  within `L` (at most 2 G) of the surface's border. `validate` refuses a quick
+  payload in an archive that does not declare quick mode, and a quick archive
+  whose coarse tiles are not all quick. Quick tiles also declare
   `lastResort` stage 3 and their `droppedComponents`, which `validate` recounts
   on the surface. See [quick tiles in VALIDATION.md](VALIDATION.md).
 - **Positions.** Every quick vertex is published at its leaf-canonical position,
   so a quick tile's points are its children's.
+- **Memory.** A quick build holds its children's merged faces (at most 8 times
+  the cap) and per-face component tables, a few megabytes per job. The HLOD
+  memory plan is the same in both modes and does not charge this workspace
+  separately. Measured peak RSS, quick against ideal, at 4 workers and a 4 GiB
+  budget: 432 / 404 MiB (#344 rock), 531 / 539 MiB (10M city), 1,134 / 997 MiB
+  (10M photogrammetry site).
 - **Omission.** A quick cell is omitted only if even vertex clustering cannot
   bring it under the cap, which no measured input has done. Its ancestors are
   then omitted too: quick mode has no root recovery, since a recovered root is

@@ -7811,5 +7811,41 @@ fn quick_mode_declares_skirted_coarse_tiles_over_the_same_leaves() {
         let at = work.path().join(format!("publish-{name}"));
         fs::create_dir_all(&at).unwrap();
         published_and_valid(name, dir, &at);
+        // The archive binds its payloads' quick declarations (`rustyTiles.coarseMode`).
+        let mut zip =
+            zip::ZipArchive::new(fs::File::open(at.join("published.3tz")).unwrap()).unwrap();
+        let mut text = String::new();
+        std::io::Read::read_to_string(&mut zip.by_name("tileset.json").unwrap(), &mut text)
+            .unwrap();
+        let tileset: Value = serde_json::from_str(&text).unwrap();
+        let declared = &tileset["asset"]["extras"]["rustyTiles"]["coarseMode"];
+        if name == "quick" {
+            assert_eq!(declared, "quick");
+        } else {
+            assert!(declared.is_null());
+        }
     }
+}
+
+/// A quick cell whose border exceeds the contract's row bound is built without a contract
+/// (and so without a skirt) and publishes like any other: the run does not stop.
+#[test]
+fn a_quick_cell_without_a_bounded_contract_publishes_unskirted() {
+    let work = tempfile::tempdir().unwrap();
+    let input = write_gltf(&work.path().join("src"), &sheet());
+    let run = Run {
+        coarse: CoarseMode::Quick,
+        mutation: Mutation::UnboundedContracts,
+        ..Run::default()
+    };
+    let dir =
+        stage(&input, &work.path().join("quick"), &run).unwrap_or_else(|f| panic!("{}", f.error));
+    let rows = rows(&dir.join("proxies.jsonl"));
+    let unbordered = rows
+        .iter()
+        .filter(|r| r["quick"]["borderPoints"] == 0 && r["depth"] != 0)
+        .count();
+    assert!(unbordered > 0, "no cell exceeded the contract bound");
+    assert!(rows.iter().all(|r| r["quick"]["skirtFaces"] == 0));
+    published_and_valid("unbordered quick", &dir, work.path());
 }

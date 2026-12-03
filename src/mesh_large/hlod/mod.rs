@@ -268,6 +268,11 @@ pub enum CoarseMode {
     /// measured and certified as for ideal tiles.
     Quick,
 }
+impl CoarseMode {
+    pub(crate) fn is_ideal(&self) -> bool {
+        *self == Self::Ideal
+    }
+}
 impl std::str::FromStr for CoarseMode {
     type Err = JobError;
     fn from_str(value: &str) -> Result<Self, Self::Err> {
@@ -737,6 +742,11 @@ pub(crate) struct HlodReport {
     pub error_policy: &'static str,
     pub appearance: &'static str,
     pub triangle_cap: u64,
+    /// `quick` when every coarse tile is quick (`--coarseMode quick`); absent in ideal
+    /// mode. Delivery declares it in `tileset.json` (`rustyTiles.coarseMode`), which binds
+    /// the payloads' quick declarations.
+    #[serde(skip_serializing_if = "CoarseMode::is_ideal")]
+    pub coarse_mode: CoarseMode,
     pub tiles: u64,
     pub triangles: u64,
     pub max_triangles: u64,
@@ -1378,6 +1388,7 @@ pub(crate) fn produce(
         error_policy: certify::POLICY,
         appearance: APPEARANCE_POLICY,
         triangle_cap: settings.cap as u64,
+        coarse_mode: settings.coarse,
         omitted_by_depth: vec![0; captured.tree.stats.height as usize],
         borders_by_depth: (0..captured.tree.stats.height)
             .map(|depth| borders::DepthReceipt {
@@ -2465,6 +2476,19 @@ fn stand_in_labels(
     labels
 }
 
+/// The contract of a quick cell: no interface, at the cell's published scale.
+fn free_contract(job: &Job<'_, '_>, key: TileKey) -> Result<borders::Contract, JobError> {
+    Ok(borders::Contract {
+        depth: key.depth,
+        interface: Vec::new(),
+        certificates: Vec::new(),
+        terminal_vertices: Vec::new(),
+        holders: Vec::new(),
+        scale: job.borders.scale(job.borders.publication_depth(key)?),
+        relief_floor: 0.,
+    })
+}
+
 /// A quick cell's build, measured, with its facts.
 struct QuickTile {
     built: geometry::Built,
@@ -2506,17 +2530,7 @@ fn quick_build(
     else {
         return Ok(None);
     };
-    let free = borders::Contract {
-        depth: closed.key.depth,
-        interface: Vec::new(),
-        certificates: Vec::new(),
-        terminal_vertices: Vec::new(),
-        holders: Vec::new(),
-        scale: job
-            .borders
-            .scale(job.borders.publication_depth(closed.key)?),
-        relief_floor: 0.,
-    };
+    let free = free_contract(job, closed.key)?;
     let before = std::mem::take(&mut nearest.stats);
     let prepared = prepare(job, &mut built, &free, query, nearest);
     built.search = std::mem::replace(&mut nearest.stats, before);
@@ -2609,9 +2623,11 @@ fn build_tile(
         local: overlay.clone(),
         ..Kept::default()
     };
-    let contract = job
-        .borders
-        .contract_with(closed.key, 6 * settings.cap, overlay)?;
+    let contract = job.borders.contract_with(
+        closed.key,
+        settings.mutation.contract_rows(settings.cap),
+        overlay,
+    )?;
     // A quick cell's shared border points, under which its skirt hangs.
     let border: rustc_hash::FxHashSet<interfaces::Key> = contract
         .iter()
@@ -4245,10 +4261,20 @@ fn walk(
                     leaf_begin: row.leaf_begin,
                     leaf_end: row.leaf_end,
                 };
-                let contract = job
-                    .borders
-                    .contract_with(key, 6 * job.input.settings.cap, &keep.borrow().overlay)?
-                    .ok_or_else(|| state("published tile has no bounded contract"))?;
+                let contract = match job.borders.contract_with(
+                    key,
+                    job.input
+                        .settings
+                        .mutation
+                        .contract_rows(job.input.settings.cap),
+                    &keep.borrow().overlay,
+                )? {
+                    Some(contract) => contract,
+                    // A quick cell is built without a contract where its border exceeds
+                    // the row bound (it then has no skirt): it publishes like any other.
+                    None if row.quick.is_some() => free_contract(job, key)?,
+                    None => return Err(state("published tile has no bounded contract")),
+                };
                 row.border_epsilon = contract
                     .certificates
                     .iter()

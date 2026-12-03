@@ -1268,6 +1268,8 @@ enum DocumentKind {
         hlod: Option<&'static str>,
         /// The HLOD texture-error rule (`rustyTiles.textureError`, D5 amendment A3).
         texture_error: Option<Value>,
+        /// Every coarse tile is quick (`rustyTiles.coarseMode = "quick"`).
+        quick: bool,
     },
     /// An external document `tileset-d{m}.json`.
     External,
@@ -1299,6 +1301,7 @@ impl TilesetDocument {
                 build_state: None,
                 hlod: None,
                 texture_error: None,
+                quick: false,
             },
             geometric_error,
             extensions_used: extensions_used.into_iter().collect(),
@@ -1343,15 +1346,18 @@ impl TilesetDocument {
         mut self,
         surface_policy: &'static str,
         texture: Option<Value>,
+        quick_coarse: bool,
     ) -> Result<Self, Error> {
         match &mut self.kind {
             DocumentKind::Root {
                 hlod,
                 texture_error,
+                quick,
                 ..
             } => {
                 *hlod = Some(surface_policy);
                 *texture_error = texture;
+                *quick = quick_coarse;
             }
             DocumentKind::External => {
                 return Err(invalid("only tileset.json declares the archive's LOD"))
@@ -1388,6 +1394,7 @@ impl TilesetDocument {
             build_state,
             hlod,
             texture_error,
+            quick,
         } = &self.kind
         {
             let mut extras = Map::new();
@@ -1395,6 +1402,9 @@ impl TilesetDocument {
                 let mut declared = serde_json::json!({"lod": "hlod", "surfaceErrorPolicy": policy});
                 if let Some(rule) = texture_error {
                     declared["textureError"] = rule.clone();
+                }
+                if *quick {
+                    declared["coarseMode"] = Value::from("quick");
                 }
                 extras.insert("rustyTiles".into(), declared);
             }
@@ -1793,13 +1803,13 @@ mod record_tests {
         assert!(is_data(external.clone().with_build_state([0; 32])).contains("build state"));
         let declared = document
             .clone()
-            .declaring_hlod("test-policy", None)
+            .declaring_hlod("test-policy", None, false)
             .unwrap();
         assert_eq!(
             Value::Object(declared.head())["asset"].to_string(),
             r#"{"extras":{"rustyTiles":{"lod":"hlod","surfaceErrorPolicy":"test-policy"}},"version":"1.1"}"#
         );
-        assert!(is_data(external.declaring_hlod("test-policy", None)).contains("declares"));
+        assert!(is_data(external.declaring_hlod("test-policy", None, false)).contains("declares"));
         let empty = TilesetDocument::root(GeometricError::new(1.).unwrap(), []);
         assert!(!empty.head().contains_key("extensionsUsed"));
     }

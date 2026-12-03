@@ -46,6 +46,10 @@ pub(crate) enum Mutation {
     /// Publish a coarse-drop tile without its drop declaration.
     #[cfg(test)]
     UndeclaredDrop,
+    /// Every cell's contract exceeds its row bound: quick cells build and publish without
+    /// one (and without a skirt).
+    #[cfg(test)]
+    UnboundedContracts,
     /// Build without the last resorts after develop's strategies (identity reference).
     #[cfg(test)]
     Develop,
@@ -131,6 +135,14 @@ pub(crate) enum Mutation {
 }
 
 impl Mutation {
+    /// The most contract rows a cell's build reads (`borders::Borders::contract_with`).
+    pub(crate) fn contract_rows(self, cap: usize) -> usize {
+        #[cfg(test)]
+        if self == Self::UnboundedContracts {
+            return 0;
+        }
+        6 * cap
+    }
     /// Root recovery v2: every omitted cell passes up a contract-free stand-in, and the
     /// root builds over them, delivered over the whole frontier.
     pub(crate) fn recovery_v2(self) -> bool {

@@ -576,6 +576,8 @@ pub(crate) struct LeafDirectory {
     /// The texture term coarse G was published under (D5 amendment A3), declared in
     /// `tileset.json` so validators recompute it.
     pub texture_rule: Option<crate::mesh_large::hlod::texture_error::Rule>,
+    /// Every coarse tile is quick (`hlod.coarseMode`), declared in `tileset.json`.
+    pub quick: bool,
     /// HLOD cells whose coarse tile was omitted (`hlod.omittedProxies`): they publish no
     /// content and are not measured.
     omitted_proxies: u64,
@@ -657,6 +659,11 @@ impl LeafDirectory {
                         .map_err(|e| input(format!("invalid recovery: {e}")))
                 })
                 .transpose()?,
+            quick: match manifest["hlod"].get("coarseMode") {
+                None => false,
+                Some(v) if proxies && v == "quick" => true,
+                Some(_) => return Err(input("manifest.json hlod coarseMode is not quick")),
+            },
             texture_rule: proxies
                 .then(|| {
                     serde_json::from_value(manifest["hlod"]["textureError"]["rule"].clone())
