@@ -14,7 +14,9 @@
 //! 4. vertex clustering with the anchors locked, then without them.
 //!
 //! Zero-area components (every face's corners collinear) have no anchor and no area to
-//! reduce: they pass through unchanged, so a line stays a line and S2 finds it.
+//! reduce: in step 1 they pass through unchanged, so a line stays a line and S2 finds it.
+//! From step 2 on they are specks: kept whole while the specks fit their quarter of the
+//! target, else one face per voxel, so that they cannot crowd out the rest.
 use super::{merge, Built, Merged};
 use crate::mesh_large::hlod::store::{StoppingBound, TileGeometry, TileKey};
 use crate::JobError;
@@ -351,8 +353,9 @@ fn stand_ins(merged: &Merged, specks: &[[u32; 3]], budget: usize) -> Vec<[u32; 3
     }
 }
 
-/// Step 2 at speck size `size`: the stand-ins and lines, and the rest anchored (or, with
-/// `unlocked`, reduced with nothing locked) to what remains of `target`.
+/// Step 2 at speck size `size`: stand-ins for the components under `size` faces and the
+/// zero-area ones, and the rest anchored (or, with `unlocked`, reduced with nothing
+/// locked) to what remains of `target`.
 fn specks(
     merged: &Merged,
     c: &Components,
@@ -366,16 +369,17 @@ fn specks(
         .zip(&c.of)
         .filter(|(_, k)| {
             let e = &c.info[**k];
-            !e.zero_area && e.faces < size
+            e.zero_area || e.faces < size
         })
         .map(|(t, _)| *t)
         .collect();
+    // Zero-area components join the specks: unbudgeted, enough of them would leave no
+    // room for the rest and push the cell to an unlocked reduction, which loses every
+    // small part. Within the quarter budget they are all kept.
     let kept = stand_ins(merged, &small, (target / 4).max(1));
-    let lines = lines(c);
-    let rest = target.saturating_sub(kept.len() + lines.len());
+    let rest = target.saturating_sub(kept.len());
     let (mut out, error) = anchored(merged, c, |e| e.faces >= size, !unlocked, rest);
     out.extend(kept);
-    out.extend(lines);
     (out, error)
 }
 
@@ -741,6 +745,54 @@ mod tests {
             .count();
         assert_eq!(on_line, 3);
         assert_eq!(built.topology.dropped_components, 0);
+    }
+
+    /// `count` zero-area components (two collinear faces each) on a row beside the sheet.
+    fn lines(count: u32) -> TileGeometry {
+        let mut positions = Vec::new();
+        let mut triangles = Vec::new();
+        for k in 0..count {
+            let x = 200. + (k % 100) as f32 * 2.;
+            let z = 100. + (k / 100) as f32 * 2.;
+            let v = positions.len() as u32;
+            positions.extend([
+                [x, 0., z],
+                [x + 0.25, 0., z],
+                [x + 0.5, 0., z],
+                [x + 1., 0., z],
+            ]);
+            triangles.extend([[v, v + 1, v + 2], [v + 1, v + 2, v + 3]]);
+        }
+        child(positions, triangles)
+    }
+
+    /// Zero-area components beyond the target do not push the cell past the speck step
+    /// (where nothing is anchored and every small part can vanish): they join the speck
+    /// stand-ins, and every component lost is declared and measured.
+    #[test]
+    fn too_many_zero_area_components_become_stand_ins_not_an_unlocked_cell() {
+        let children = [sheet(30, 0.), specks(40), lines(1500)];
+        let (built, facts) = reduce(KEY, &children, 1000, 1100, &ok).unwrap().unwrap();
+        assert_eq!(facts.zero_area_components, 1500);
+        assert!(
+            matches!(
+                facts.path,
+                Path::Specks8 | Path::Specks32 | Path::Specks128 | Path::Specks512
+            ),
+            "{:?}",
+            facts.path
+        );
+        // Every ordinary speck (40 single faces, beside the lines) keeps a stand-in or is
+        // declared; the sheet keeps its anchor.
+        let g = &built.geometry;
+        assert!(g.triangles.len() <= 1000);
+        assert!(g
+            .triangles
+            .iter()
+            .any(|t| g.positions[t[0] as usize][0] < 200.));
+        let lost = built.topology.dropped_components;
+        assert_eq!(built.change.receipt.dropped_components, lost);
+        assert!(lost > 0 && lost < 1540, "{lost}");
     }
 
     #[test]

@@ -645,7 +645,9 @@ leaves.
   components (under 8, 32, 128, then 512 faces) are represented by one original
   face per occupied voxel. If anchoring still cannot fit, the cell is reduced
   with nothing kept, and finally by vertex clustering. Components whose faces
-  all have zero area (lines) pass through unchanged.
+  all have zero area (lines) pass through unchanged when the cell fits with them;
+  otherwise they are stood in for with the small components, so that a source
+  with many of them cannot push the cell to the step that keeps nothing.
 - **Honest G.** A quick tile's geometric error is measured and certified on
   its surface exactly as for an ideal tile, against the same source, and is at
   least its children's. Every source face is measured, including faces of
