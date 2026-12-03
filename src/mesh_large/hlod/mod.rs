@@ -903,7 +903,7 @@ pub(crate) struct QuickDiagnostics {
     pub paths: BTreeMap<&'static str, u64>,
     pub surface_triangles: u64,
     pub skirt_faces: u64,
-    /// Quick tiles whose cell had no border contract, so no skirt.
+    /// Quick tiles with no point shared outside their cell (the root), so no skirt.
     pub tiles_without_border: u64,
     pub dropped_components: u64,
     /// The largest construction G of a quick tile at each depth.
@@ -2519,17 +2519,45 @@ fn quick_build(
     job: &Job<'_, '_>,
     closed: &Closed,
     children: &[TileGeometry],
-    border: &rustc_hash::FxHashSet<interfaces::Key>,
     query: &mut source_index::SourceQuery<'_>,
     nearest: &mut error::Nearest,
 ) -> Result<Option<QuickTile>, JobError> {
     let cap = job.input.settings.cap;
-    // The surface leaves a tenth of the cap for its skirt.
-    let Some((mut built, facts)) =
-        geometry::quick::reduce(closed.key, children, cap - cap / 10, cap, job.check)?
+    // The cell's shared points: its children's interface points that a leaf outside the
+    // cell also holds (what validators test as border keys).
+    let (begin, end) = (closed.key.leaf_begin, closed.key.leaf_end);
+    // A shared segment's endpoints are shared points too.
+    let mut shared: Vec<InterfaceRow> = children
+        .iter()
+        .flat_map(|c| &c.interface)
+        .filter(|r| r.outer(begin, end))
+        .flat_map(|r| [r.a, r.b].map(|k| InterfaceRow::new(r.leaf, k, k, r.lo, r.hi)))
+        .collect();
+    interfaces::merge_rows(&mut shared);
+    let border: rustc_hash::FxHashSet<interfaces::Key> = shared.iter().map(|r| r.a).collect();
+    // The surface leaves room for its skirt: a tenth of the cap, or what its border needs
+    // (reduced again, at most twice, before S2 measures it).
+    let mut target = cap - cap / 10;
+    let Some((mut built, mut facts)) =
+        geometry::quick::reduce(closed.key, children, target, cap, job.check)?
     else {
         return Ok(None);
     };
+    for _ in 0..2 {
+        let need = skirt::need(&built.geometry, &border);
+        let surface = built.geometry.triangles.len();
+        if surface + need <= cap || target <= cap / 4 {
+            break;
+        }
+        target = cap
+            .saturating_sub(need + need / 8)
+            .max(cap / 4)
+            .min(target - 1);
+        match geometry::quick::reduce(closed.key, children, target, cap, job.check)? {
+            Some((b, f)) => (built, facts) = (b, f),
+            None => break,
+        }
+    }
     let free = free_contract(job, closed.key)?;
     let before = std::mem::take(&mut nearest.stats);
     let prepared = prepare(job, &mut built, &free, query, nearest);
@@ -2539,10 +2567,19 @@ fn quick_build(
         return Ok(None);
     };
     let surface = built.geometry.triangles.len();
+    // The tile's own outer interface: the shared points among its vertices, for its parent.
+    let vertices: rustc_hash::FxHashSet<interfaces::Key> = built
+        .geometry
+        .positions
+        .iter()
+        .map(|p| interfaces::key(*p))
+        .collect();
+    shared.retain(|r| vertices.contains(&r.a));
+    built.geometry.interface = shared;
     let g = prepared.error.geometric_error;
     let skirt = skirt::hang(
         &mut built.geometry,
-        border,
+        &border,
         g,
         cap - surface,
         &job.input.captured.lattice,
@@ -2623,19 +2660,18 @@ fn build_tile(
         local: overlay.clone(),
         ..Kept::default()
     };
-    let contract = job.borders.contract_with(
-        closed.key,
-        settings.mutation.contract_rows(settings.cap),
-        overlay,
-    )?;
-    // A quick cell's shared border points, under which its skirt hangs.
-    let border: rustc_hash::FxHashSet<interfaces::Key> = contract
-        .iter()
-        .filter(|_| quick)
-        .flat_map(|c| &c.interface)
-        .flat_map(|r| [r.a, r.b])
-        .collect();
-    let mut contract = contract.filter(|c| c.minimum_triangles() <= settings.cap);
+    // A quick cell reads no contract: its skirt hangs from its children's shared points.
+    let mut contract = if quick {
+        None
+    } else {
+        job.borders
+            .contract_with(
+                closed.key,
+                settings.mutation.contract_rows(settings.cap),
+                overlay,
+            )?
+            .filter(|c| c.minimum_triangles() <= settings.cap)
+    };
     if closed.stand_in_only {
         // Root recovery v2: a cell with an omitted child builds only its stand-in.
         let (s, attempt) = v2_stand_in(job, closed, &children)?;
@@ -2701,7 +2737,7 @@ fn build_tile(
             reused: Default::default(),
             retry: None,
         };
-        if let Some(q) = quick_build(job, closed, &children, &border, &mut query, &mut nearest)? {
+        if let Some(q) = quick_build(job, closed, &children, &mut query, &mut nearest)? {
             outcome.built = Some(q.built);
             prepared = Some(q.prepared);
             contract = Some(q.contract);

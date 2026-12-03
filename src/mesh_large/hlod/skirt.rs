@@ -24,8 +24,10 @@ use rustc_hash::{FxHashMap as HashMap, FxHashSet as HashSet};
 
 /// Border edges per fan run.
 pub(crate) const FAN: usize = 4;
-/// Shortening attempts when a snapped bottom lands beyond 2 G.
-const SHORTEN: usize = 4;
+/// Attempts when a snapped bottom lands beyond 2 G: each aims 3% shorter, so the snap's
+/// overshoot (at most a lattice step) is cleared within a few.
+const SHORTEN: usize = 8;
+const SHORTER: f64 = 0.97;
 
 /// The skirt hung under a tile: its faces follow the surface's, and `pairs` are its
 /// (top, bottom) vertices.
@@ -52,6 +54,24 @@ fn norm(a: V3) -> f64 {
 /// The distance between two f32 points, in f64: what validators recompute.
 pub(crate) fn distance(a: [f32; 3], b: [f32; 3]) -> f64 {
     norm(sub(a.map(f64::from), b.map(f64::from)))
+}
+
+/// The faces a skirt under `tile`'s open surface edges with both corners in `border` needs
+/// (`n` edges in runs of [`FAN`]), so the reduction can leave room for it.
+pub(crate) fn need(tile: &TileGeometry, border: &HashSet<Key>) -> usize {
+    let mut uses: HashMap<(u32, u32), u32> = HashMap::default();
+    for t in &tile.triangles {
+        for k in 0..3 {
+            let (a, b) = (t[k], t[(k + 1) % 3]);
+            *uses.entry((a.min(b), a.max(b))).or_default() += 1;
+        }
+    }
+    let on_border = |v: u32| border.contains(&key(tile.positions[v as usize]));
+    let n = uses
+        .iter()
+        .filter(|(&(a, b), &u)| u == 1 && a != b && on_border(a) && on_border(b))
+        .count();
+    n + n.div_ceil(FAN)
 }
 
 /// Hang a skirt of length up to `2 g` under `tile`'s open surface edges whose corners are
@@ -140,10 +160,9 @@ pub(crate) fn hang(
                 }
                 break;
             }
-            along -= (d - reach) + reach * f64::EPSILON * 16.;
-            if along <= 0. {
-                break;
-            }
+            // Snapping rounds to the nearest lattice point: aiming short by the overshoot
+            // alone lands on the same point again.
+            along *= SHORTER;
         }
         bottoms.insert(v, found);
     }
@@ -184,12 +203,16 @@ pub(crate) fn hang(
     let mut room = room;
     let mut lower: HashMap<u32, u32> = HashMap::default();
     for chain in &chains {
-        let n = chain.len();
-        let need = n + n.div_ceil(FAN);
-        if need > room {
+        // As much of the chain as the room holds (whole runs plus a last partial one).
+        let mut n = chain.len();
+        while n > 0 && n + n.div_ceil(FAN) > room {
+            n -= 1;
+        }
+        if n == 0 {
             continue;
         }
-        room -= need;
+        room -= n + n.div_ceil(FAN);
+        let chain = &chain[..n];
         let mut down = |v: u32, tile: &mut TileGeometry| -> Result<u32, JobError> {
             if let Some(&w) = lower.get(&v) {
                 return Ok(w);
@@ -285,6 +308,18 @@ mod tests {
         }
     }
 
+    /// A chain longer than the room hangs as many whole runs as fit, then a partial one.
+    #[test]
+    fn a_chain_past_the_room_hangs_what_fits() {
+        let (mut tile, border) = strip(8);
+        let lattice = LatticePlan::float_for_tests();
+        let n = tile.triangles.len();
+        let skirt = hang(&mut tile, &border, 0.25, 7, &lattice).expect("skirt");
+        // 5 edges (one run of 4 and one of 1) take 5 + 2 = 7 faces.
+        assert_eq!(skirt.faces, 7);
+        assert_eq!(tile.triangles.len(), n + 7);
+    }
+
     #[test]
     fn no_skirt_without_border_points_room_or_length() {
         let (mut tile, border) = strip(2);
@@ -303,7 +338,7 @@ mod tests {
             0
         );
         assert_eq!(
-            hang(&mut tile, &border, 1., 2, &lattice)
+            hang(&mut tile, &border, 1., 1, &lattice)
                 .expect("skirt")
                 .faces,
             0

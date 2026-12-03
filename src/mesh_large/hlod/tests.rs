@@ -7827,10 +7827,12 @@ fn quick_mode_declares_skirted_coarse_tiles_over_the_same_leaves() {
     }
 }
 
-/// A quick cell whose border exceeds the contract's row bound is built without a contract
-/// (and so without a skirt) and publishes like any other: the run does not stop.
+/// Quick cells read no border contract: where every contract exceeds its row bound, the
+/// cells still build, hang their skirts from their children's shared points, and publish
+/// (publication resolves each tile's contract and falls back to an empty one for a quick
+/// tile).
 #[test]
-fn a_quick_cell_without_a_bounded_contract_publishes_unskirted() {
+fn quick_cells_need_no_bounded_contract() {
     let work = tempfile::tempdir().unwrap();
     let input = write_gltf(&work.path().join("src"), &sheet());
     let run = Run {
@@ -7841,11 +7843,12 @@ fn a_quick_cell_without_a_bounded_contract_publishes_unskirted() {
     let dir =
         stage(&input, &work.path().join("quick"), &run).unwrap_or_else(|f| panic!("{}", f.error));
     let rows = rows(&dir.join("proxies.jsonl"));
-    let unbordered = rows
+    assert!(rows
         .iter()
-        .filter(|r| r["quick"]["borderPoints"] == 0 && r["depth"] != 0)
-        .count();
-    assert!(unbordered > 0, "no cell exceeded the contract bound");
-    assert!(rows.iter().all(|r| r["quick"]["skirtFaces"] == 0));
-    published_and_valid("unbordered quick", &dir, work.path());
+        .any(|r| r["quick"]["skirtFaces"].as_u64() > Some(0)));
+    assert!(rows
+        .iter()
+        .filter(|r| r["depth"] != 0)
+        .all(|r| r["quick"]["borderPoints"].as_u64() > Some(0)));
+    published_and_valid("quick without contracts", &dir, work.path());
 }

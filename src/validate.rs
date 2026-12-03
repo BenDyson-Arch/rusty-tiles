@@ -3649,6 +3649,7 @@ fn inspect_run(
             .then(|| check.reports["profile"].as_str())
             .flatten();
         check.delivery.expect_surface_error(&manifest, hlod)?;
+        check.delivery.expect_coarse_mode(&manifest, hlod)?;
         check
             .delivery
             .expect_texture(hlod_delivery::texture::Declaration::read(
@@ -3825,6 +3826,8 @@ fn inspect_run(
             coarse_crossings: c.coarse_crossings.as_ref().map(coarse_crossing_census),
             quick_tiles: c.quick_tiles,
             quick_skirt_faces: c.quick_skirt_faces,
+            quick_uncovered_border_edges: (c.quick_tiles > 0)
+                .then_some(c.quick_uncovered_border_edges),
         }),
         scratch: scratch.is_created().then(|| ScratchReport {
             memory_backed: scratch.memory_backed(),

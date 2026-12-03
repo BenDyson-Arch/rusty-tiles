@@ -665,9 +665,13 @@ leaves.
   the larger-G tile's skirt spans that gap. A skirt hangs only from an edge
   whose two corners are shared border points, so not under the data's own
   boundary; an edge between two such points that also bounds a hole reaching
-  the cell border does get one, as a short wall into that hole. A cell whose
-  border contract exceeds its row bound has no skirt (counted in the
-  diagnostics). Skirts are not measured, certified or passed to the parent.
+  the cell border does get one, as a short wall into that hole. Shared border
+  points are those a leaf outside the cell also holds: a quick cell reads no
+  border contract. A bottom whose lattice point would land beyond 2 G aims a
+  little shorter; an edge is left bare only when its bottom snaps back onto it,
+  lands on a surface vertex or finds no room under the cap, and `validate`
+  counts such edges (`quickUncoveredBorderEdges`). Skirts are not measured,
+  certified or passed to the parent.
 - **Declaration.** The archive's `tileset.json` declares
   `asset.extras.rustyTiles.coarseMode = "quick"`, and each quick payload declares
   `asset.extras.rustyTiles.coarse = {"mode": "quick", "surfaceTriangles": n,
@@ -696,8 +700,8 @@ leaves.
   gaps between quick neighbours are a few pixels at their switch distance,
   covered by the skirts; ideal's are zero.
 - **Diagnostics.** The run report's `hlod_geometry` facts gain `quick`: quick
-  tiles by reduction path, surface and skirt triangles, tiles without a border
-  contract (no skirt), dropped components, the largest G per depth, and the 16
+  tiles by reduction path, surface and skirt triangles, tiles with no point
+  shared outside their cell (no skirt), dropped components, the largest G per depth, and the 16
   tiles whose G rose most above their children's, each with what it dropped and
   how far S2 found it from the source each way. Nothing in it is a coordinate.
 
