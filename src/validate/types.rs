@@ -425,6 +425,11 @@ pub struct InterfaceCensus {
     pub quick_tiles: u64,
     #[serde(skip_serializing_if = "is_zero")]
     pub quick_skirt_faces: u64,
+    /// Open surface edges of quick tiles whose two corners are border keys (held by a leaf
+    /// outside the tile) and that no skirt face hangs under: report-only, present with a
+    /// quick tile.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub quick_uncovered_border_edges: Option<u64>,
 }
 fn is_zero(n: &u64) -> bool {
     *n == 0

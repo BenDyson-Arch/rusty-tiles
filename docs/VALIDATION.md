@@ -361,21 +361,43 @@ Validation fails `lastResort` when:
 
 ### Quick coarse tiles
 
-`mesh --coarseMode quick` publishes coarse tiles with no shared-border contract. Each payload declares `asset.extras.rustyTiles.coarse`, a strict object with exactly three fields:
+`mesh --coarseMode quick` publishes coarse tiles with no shared-border contract. The root `tileset.json` declares the mode, and each coarse payload declares itself, in a strict object with exactly three fields:
 
 ```json
+{"asset":{"extras":{"rustyTiles":{"lod":"hlod","coarseMode":"quick", ...}}}}
 {"extras":{"rustyTiles":{"coarse":{"mode":"quick","surfaceTriangles":1840,"skirtLength":0.42}}}}
 ```
 
 The payload's triangles in scene order (nodes, then primitives, then index order) are `surfaceTriangles` surface faces followed by skirt faces. A tile is quick when its payload declares `coarse`.
 
-Validation fails `quickDeclaration` when the object has another shape (an unknown or missing field, a `mode` other than `"quick"`, a `surfaceTriangles` that is not an unsigned integer of at least 1, a `skirtLength` that is not a finite number of at least 0), when `surfaceTriangles` exceeds the payload's triangles, when a leaf declares it, or when the payloads of one tile disagree (an undeclared payload of a quick tile disagrees too).
+**What binds the exemption.** A quick tile is exempt from the border contract (below), so the declaration is bound to the archive, not taken from the payload alone. Only the root `tileset.json`'s `asset.extras.rustyTiles.coarseMode` is read; external tileset documents do not declare it. A payload may declare `coarse` only when the tileset declares `coarseMode: "quick"`, and then every coarse content tile (a tile with content and content below it) must declare it: an archive is all-quick or all-ideal. A payload `coarse` of any shape in an archive without the tileset declaration is refused; no 0.4.x producer writes either declaration, so 0.4.x archives are unaffected.
 
-It fails `quickSkirt` when `skirtLength` exceeds 2 × the tile's `geometricError` (with a relative slack of 2^-20), when skirt faces exist with `skirtLength` 0, when a skirt face has no corner off the surface (a key no surface face uses), or when such a bottom corner lies farther than `skirtLength` (same slack) from every vertex of an open surface edge, an edge that exactly one surface face with three distinct corners uses. Distances are measured in the payload's decoded frame (node transforms applied, before the tile's placement), as the producer measures them; surface keys are the common-frame canonical keys of the other checks.
+Validation fails `quickDeclaration` when:
 
-It fails `quickRegion` when the nearest content ancestor of a quick tile is neither quick nor declares `descendantRecovery`.
+- the tileset's `coarseMode` is anything other than the string `"quick"`, or appears on an archive not held to HLOD;
+- a payload declares `coarse` and the tileset does not declare `coarseMode: "quick"`;
+- the payload object has another shape: an unknown, missing or repeated field, a `mode` other than `"quick"`, a `surfaceTriangles` that is not an unsigned integer of at least 1, a `skirtLength` that is not a finite number of at least 0 (a repeated key anywhere in payload JSON is already refused at decode as invalid JSON);
+- `surfaceTriangles` exceeds the payload's triangles;
+- a leaf (a content tile with no content below it) declares it;
+- the payloads of one tile disagree (an undeclared payload of a quick tile disagrees too);
+- under the tileset declaration, a coarse content tile does not declare it.
+
+It fails `quickSkirt` when:
+
+- `skirtLength` L exceeds 2 G (1 + 2^-20) + 4 ulp32(M), with G the tile's `geometricError`;
+- skirt faces exist with L = 0;
+- a skirt face has no surface corner, or three (a surface corner is a key some surface face uses);
+- a skirt face has two surface corners that are not an open surface edge (one surface face with three distinct corners uses it), or it runs that edge in the surface face's own direction rather than in reverse;
+- a skirt face has one surface corner that is on no open surface edge;
+- a bottom corner (any other corner) is farther than L (1 + 2^-20) + 4 ulp32(M) from every vertex of an open surface edge that is at most four open edges from one of the face's surface corners.
+
+The step bound follows the producer's fans: along a chain of open border edges, a run of at most four edges shares the bottom of the run's first vertex, each edge `a → b` gets the face `[b, a, bottom]`, and the run ends with the connector `[b_last, bottom, bottom(b_last)]`. Distances are measured in the payload's decoded frame (node transforms applied, before the tile's placement), as the producer measures them; surface keys, open edges and steps use the common-frame canonical keys of the other checks. M is the largest absolute coordinate of the payload's face corners in that frame (over a tile's payloads for the L bound), and ulp32(m) = 2^(⌊log2 m⌋ − 23), the f32 spacing at m (2^-149 below 2^-126). The relative term covers the f64 node-chain evaluation; the absolute term covers f32 rounding of positions far from the origin. Native and the S5 oracle use the same formulas.
+
+It fails `quickRegion` when the nearest content ancestor of a quick tile is not quick, or when a quick tile or that ancestor declares `descendantRecovery`: quick mode has no recovery root.
 
 A quick tile is exempt from the border rules (`interfacePoints`, `interfaceSegments` and `interfaceWinding` chords, `borderDisplacement`), takes no part in `sameDepthBorderGap`, `terminalBorderLock` or `mixedDepthBorderGap`, and has no seam owner. Its surface faces alone feed the fold recount, the equal-direction check (without contracted arcs), the drop recount (for the tile and as a child of its parent), `coarseCrossings`, `surfaceErrorExtents` and `coarseNormals`. `triangleCap`, `hlodFeatureIds`, `textureError` and descendant recovery read every face. The three quick checks are listed in `checks` only when a quick tile is present; archives without one validate as before.
+
+**Skirt coverage (report-only).** `interfaceCensus.quickTiles` and `quickSkirtFaces` count quick tiles and their skirt faces. `quickUncoveredBorderEdges`, present whenever a quick tile is, counts the open surface edges of quick tiles (merged over a tile's placements) whose two corners are border keys, held by a leaf outside the tile, and that no skirt face runs in reverse. It is a count, never a failure: the producer legitimately leaves such an edge bare when a bottom would snap back to its top on the leaf lattice, collide with a surface vertex or exceed 2 G, when the skirt does not fit the triangle cap, and in a cell with no bounded border contract. Validation does not check that a skirt closes a gap to a neighbour, that bottoms lie below the surface, or that every border edge has a skirt; it checks only the face shapes and distances above.
 
 ### Texture error
 

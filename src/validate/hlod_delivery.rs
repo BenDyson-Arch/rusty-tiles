@@ -716,6 +716,8 @@ struct Surface {
     inverted_faces: u64,
     /// Why some primitive's NORMAL was not compared ([`normal_skip`] bits, OR'd).
     normal_skips: u8,
+    /// A quick payload's skirt facts (`quick`): absent on every other payload.
+    quick: Option<quick::Facts>,
 }
 impl Surface {
     fn reserve(&self, bytes: usize, cap: usize) -> Result<(), Error> {
@@ -757,6 +759,13 @@ impl Surface {
         add_count(&mut self.normal_faces, other.normal_faces)?;
         add_count(&mut self.inverted_faces, other.inverted_faces)?;
         self.normal_skips |= other.normal_skips;
+        if let Some(facts) = other.quick {
+            self.reserve(facts.covered.len().saturating_mul(24), cap)?;
+            match &mut self.quick {
+                Some(mine) => mine.merge(facts),
+                None => self.quick = Some(facts),
+            }
+        }
         add_count(&mut self.triangles, other.triangles)
     }
     fn triangle(
@@ -840,9 +849,11 @@ pub(super) struct DecodedInterfaceCensus {
     pub(super) coarse_normals: CoarseNormals,
     /// Coarse self-intersections (#420), when requested: reported, never a failure.
     pub(super) coarse_crossings: Option<crossings::CoarseCrossings>,
-    /// Quick coarse tiles and their skirt faces (`quick`).
+    /// Quick coarse tiles and their skirt faces (`quick`), and the open surface edges of
+    /// quick tiles between two border keys that no skirt face hangs under (report-only).
     pub(super) quick_tiles: u64,
     pub(super) quick_skirt_faces: u64,
+    pub(super) quick_uncovered_border_edges: u64,
 }
 /// Coarse tiles publishing NORMAL, and those with faces some corner NORMAL of which points
 /// more than 90° from the face (the face is shaded against its own winding), by cell depth.
@@ -1181,7 +1192,7 @@ fn replay_units(
         }
     }
     if let Some(skirt) = skirt {
-        skirt.check(&surface, &mut work)?;
+        surface.quick = Some(skirt.check(&surface, &mut work)?);
     }
     Ok((surface, work.used))
 }
@@ -1273,6 +1284,9 @@ pub(super) struct Store {
     crossings: bool,
     /// Payloads declaring a quick coarse tile (`quick`); none leaves every quick pass out.
     quick_payloads: u64,
+    /// The tileset declares `rustyTiles.coarseMode = "quick"`: every coarse content tile is
+    /// quick, and only then may a payload declare `coarse`.
+    quick_archive: bool,
 }
 /// The sizes of one store, from the validation's memory plan (#342).
 #[derive(Clone, Copy, Debug)]
@@ -1332,6 +1346,7 @@ impl Store {
             resources,
             crossings: false,
             quick_payloads: 0,
+            quick_archive: false,
         })
     }
     /// Also count coarse self-intersections (`interfaceCensus.coarseCrossings`).
@@ -3140,7 +3155,16 @@ impl Store {
                     }
                     // A quick tile has no border contract: no border check, no border images
                     // for the pairwise depth rules, no seam owner and no contracted arcs.
-                    let quick = self.is_quick(tile, effort)?;
+                    // Its skirt length is bounded and its uncovered border edges counted.
+                    let quick = match self.quick_skirt(tile, effort)? {
+                        Some(length) => {
+                            census.quick_uncovered_border_edges = census
+                                .quick_uncovered_border_edges
+                                .saturating_add(self.quick_tile(tile, length, &surface, effort)?);
+                            true
+                        }
+                        None => false,
+                    };
                     let (contracted, shared) = if quick {
                         Default::default()
                     } else {

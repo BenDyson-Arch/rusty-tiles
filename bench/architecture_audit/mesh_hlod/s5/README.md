@@ -50,20 +50,27 @@ and weights. Two gaps remain: their candidate counts differ (a grid natively, a 
 so their incomplete tiles can differ near the budget; and native also bounds each tile's
 workspace (about 28,600 face entries), where the oracle has no bound.
 
-Quick coarse tiles (`mesh --coarseMode quick`, 2026-12-02): `quick.py` reads each payload's
-`asset.extras.rustyTiles.coarse` declaration and refuses `quickDeclaration` (shape,
-`1 <= surfaceTriangles <=` faces, leaves, disagreeing payloads), `quickSkirt` (L above
-2 G, skirt faces with L = 0, a skirt face with no corner off the surface, a bottom corner
-beyond L of every open surface edge vertex, decided exactly in the decoded frame) and
-`quickRegion` (a nearest content ancestor neither quick nor recovering). Only a quick
-payload's surface faces enter the census store, so every later family reads its surface;
-its border arcs, seam owner and S1b audit join are skipped. `quick_controls.py` pins a
-valid quick parent with its skirt, the skirt removed, a skirt face along a surface edge
-(admitted only because folds are recounted on the surface), a nested quick tile admitted
-only because it is exempt from the border contract (refused when undeclared), an
-ideal-only archive with no quick report field, and refusal mutants for every rule plus
-`triangleCap` over surface and skirt together. Native `interfaceCensus.quickTiles` and
-`quickSkirtFaces` must equal the oracle's.
+Quick coarse tiles (`mesh --coarseMode quick`, 2026-12-02; review follow-ups 2026-12-03):
+`quick.py` binds each payload's `asset.extras.rustyTiles.coarse` declaration to the root
+tileset's `coarseMode: "quick"` and refuses `quickDeclaration` (a tileset mode other than
+"quick", a payload declaration without it, shape and repeated fields, `1 <= surfaceTriangles
+<=` faces, leaves by native's rule of no content below, disagreeing payloads, and any
+undeclared coarse content tile under the tileset declaration), `quickSkirt` (L above
+2 G (1 + 2^-20) + 4 ulp32(M), skirt faces with L = 0, a skirt face with zero or three surface
+corners, two that are not an open edge run in reverse, one off every open edge, a bottom
+beyond the same reach of every open vertex within four open edges of the face's surface
+corners, decided exactly in the decoded frame with keys from the placed, common-frame
+faces as native's) and `quickRegion` (a nearest content ancestor that is not quick, or
+any descendantRecovery on or above a quick tile). Only a quick payload's surface faces
+enter the census store, so every later family reads its surface; its border arcs, seam
+owner and S1b audit join are skipped. `quickUncoveredBorderEdges` is report-only.
+`quick_controls.py` pins valid quick archives (the skirt removed or doubled, the producer's
+fan skirt, nested, an uncovered border edge, a node transform, three primitives, a
+translated tile frame where payload-frame and placed keys differ, an external tileset, an
+implicit subtree), the all-ideal border failure and the attacks that declare it quick, and
+refusal mutants for every rule plus `triangleCap` over surface and skirt together. Native
+`interfaceCensus.quickTiles`, `quickSkirtFaces` and `quickUncoveredBorderEdges` must equal
+the oracle's.
 
 D11 border relief (A1, 2026-10-30): `relief.py` re-derives every declared relief step
 from source incidence alone, in IEEE double like the producer:
