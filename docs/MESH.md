@@ -642,8 +642,9 @@ leaves.
   reduced with meshopt to 90 % of the 8,192-triangle cap, keeping the rest for
   the skirt; where the cell's shared border needs more skirt than that, the
   surface is reduced again (at most twice, to no less than 75 % of the cap) to
-  leave room for it, and past that the skirt covers part of the border. Every connected component keeps its largest face, so no part of
-  the surface vanishes. Where there are too many components for that, small
+  leave room for it, and past that the skirt covers part of the border. Every
+  connected component keeps its largest face, so no part of the surface
+  vanishes. Where there are too many components for that, small
   components (under 8, 32, 128, then 512 faces) are represented by one original
   face per occupied voxel. If anchoring still cannot fit, the cell is reduced
   with nothing kept, and finally by vertex clustering. Components whose faces
@@ -703,9 +704,9 @@ leaves.
   covered by the skirts; ideal's are zero.
 - **Diagnostics.** The run report's `hlod_geometry` facts gain `quick`: quick
   tiles by reduction path, surface and skirt triangles, tiles with no point
-  shared outside their cell (no skirt), dropped components, the largest G per depth, and the 16
-  tiles whose G rose most above their children's, each with what it dropped and
-  how far S2 found it from the source each way. Nothing in it is a coordinate.
+  shared outside their cell (no skirt), dropped components, the largest G per
+  depth, and the 16 tiles whose G rose most above their children's, each with
+  what it dropped and how far S2 found it from the source each way. Nothing in it is a coordinate.
 
 ### Hierarchy and cracks
 

@@ -137,11 +137,11 @@ pub(crate) enum Mutation {
 impl Mutation {
     /// The most contract rows a cell's build reads (`borders::Borders::contract_with`).
     pub(crate) fn contract_rows(self, cap: usize) -> usize {
-        #[cfg(test)]
-        if self == Self::UnboundedContracts {
-            return 0;
+        match self {
+            #[cfg(test)]
+            Self::UnboundedContracts => 0,
+            _ => 6 * cap,
         }
-        6 * cap
     }
     /// Root recovery v2: every omitted cell passes up a contract-free stand-in, and the
     /// root builds over them, delivered over the whole frontier.

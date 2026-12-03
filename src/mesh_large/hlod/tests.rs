@@ -7767,6 +7767,9 @@ fn quick_mode_declares_skirted_coarse_tiles_over_the_same_leaves() {
         let g = r["constructionError"].as_f64().unwrap();
         assert!((0. ..=2. * g).contains(&length), "{uri}: {length} {g}");
         assert_eq!(r["quick"]["surfaceTriangles"].as_u64(), Some(n as u64));
+        // Built without a contract, a quick tile reports the empty one.
+        assert_eq!(r["borderEpsilon"], 0., "{uri}");
+        assert_eq!(r["terminalLocks"], 0, "{uri}");
         let faces = super::decode::decode(&glb).unwrap().faces;
         assert!(
             n <= faces.len() && faces.len() <= Run::default().cap,

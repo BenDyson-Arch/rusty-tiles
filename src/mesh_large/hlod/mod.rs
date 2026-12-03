@@ -2537,6 +2537,7 @@ fn quick_build(
         .filter(|r| r.outer(begin, end))
         .flat_map(|r| [r.a, r.b].map(|k| InterfaceRow::new(r.leaf, k, k, r.lo, r.hi)))
         .collect();
+    // One row per point (its `leaf` is one of its holders, unused here).
     interfaces::merge_rows(&mut shared);
     let border: rustc_hash::FxHashSet<interfaces::Key> = shared.iter().map(|r| r.a).collect();
     // The surface leaves room for its skirt: a tenth of the cap, or what its border needs
@@ -4301,19 +4302,20 @@ fn walk(
                     leaf_begin: row.leaf_begin,
                     leaf_end: row.leaf_end,
                 };
-                let contract = match job.borders.contract_with(
-                    key,
-                    job.input
-                        .settings
-                        .mutation
-                        .contract_rows(job.input.settings.cap),
-                    &keep.borrow().overlay,
-                )? {
-                    Some(contract) => contract,
-                    // A quick cell is built without a contract where its border exceeds
-                    // the row bound (it then has no skirt): it publishes like any other.
-                    None if row.quick.is_some() => free_contract(job, key)?,
-                    None => return Err(state("published tile has no bounded contract")),
+                // A quick tile was built without a contract: it reports the empty one.
+                let contract = if row.quick.is_some() {
+                    free_contract(job, key)?
+                } else {
+                    job.borders
+                        .contract_with(
+                            key,
+                            job.input
+                                .settings
+                                .mutation
+                                .contract_rows(job.input.settings.cap),
+                            &keep.borrow().overlay,
+                        )?
+                        .ok_or_else(|| state("published tile has no bounded contract"))?
                 };
                 row.border_epsilon = contract
                     .certificates
