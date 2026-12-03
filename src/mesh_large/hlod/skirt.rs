@@ -108,10 +108,16 @@ pub(crate) fn hang(
     let on_border = |v: u32| border.contains(&key(tile.positions[v as usize]));
     // Directed open border edges (a -> b as the surface face uses it) and their faces.
     let mut edges: Vec<(u32, u32, usize)> = Vec::new();
-    for (i, t) in tile.triangles.iter().enumerate() {
+    // Over the faces `uses` counted (three distinct vertices), keeping each face's index.
+    for (i, t) in tile
+        .triangles
+        .iter()
+        .enumerate()
+        .filter(|(_, t)| distinct(t))
+    {
         for k in 0..3 {
             let (a, b) = (t[k], t[(k + 1) % 3]);
-            if a != b && uses[&(a.min(b), a.max(b))] == 1 && on_border(a) && on_border(b) {
+            if uses[&(a.min(b), a.max(b))] == 1 && on_border(a) && on_border(b) {
                 edges.push((a, b, i));
             }
         }
@@ -314,6 +320,30 @@ mod tests {
             // Flat ground (normal +Y): the skirt hangs straight down.
             assert!(tile.positions[bottom as usize][1] < 0.);
         }
+    }
+
+    /// A partly collapsed face [a, a, b] passed through from the leaves, whose corners are
+    /// shared border points, bounds nothing: `need` and `hang` skip it (they once indexed
+    /// its edge a -> b in a count of distinct faces only, and panicked).
+    #[test]
+    fn a_collapsed_face_on_the_border_hangs_no_skirt() {
+        let (mut tile, border) = strip(4);
+        let (plain, _) = strip(4);
+        // Corners 0 and 4 are on the strip's open border (and on `border`), and no face
+        // with three distinct vertices has the edge between them.
+        tile.triangles.push([0, 0, 4]);
+        tile.representative.push(0);
+        let lattice = LatticePlan::float_for_tests();
+        assert_eq!(need(&tile, &border), need(&plain, &border));
+        let n = tile.triangles.len();
+        let skirt = hang(&mut tile, &border, 0.25, usize::MAX, &lattice).expect("skirt");
+        let mut reference = plain;
+        let m = reference.triangles.len();
+        let expected = hang(&mut reference, &border, 0.25, usize::MAX, &lattice).expect("skirt");
+        // The same skirt as without the collapsed face, face for face.
+        assert!(skirt.faces > 0);
+        assert_eq!(tile.triangles[n..], reference.triangles[m..]);
+        assert_eq!(skirt.faces, expected.faces);
     }
 
     /// A chain longer than the room hangs as many whole runs as fit, then a partial one.
