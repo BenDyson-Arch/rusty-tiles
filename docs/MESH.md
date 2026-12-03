@@ -640,7 +640,8 @@ leaves.
 - **Reduction.** The children are welded by decoded position. Their faces are
   taken once each: a reversed twin or a repeated face counts once. They are
   reduced with meshopt to 90 % of the 8,192-triangle cap, keeping the rest for
-  the skirt. Every connected component keeps its largest face, so no part of
+  the skirt; where the cell's shared border needs more skirt than that, the
+  surface is reduced again (at most twice) to leave room for it. Every connected component keeps its largest face, so no part of
   the surface vanishes. Where there are too many components for that, small
   components (under 8, 32, 128, then 512 faces) are represented by one original
   face per occupied voxel. If anchoring still cannot fit, the cell is reduced
