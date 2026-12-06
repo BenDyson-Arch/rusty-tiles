@@ -8,13 +8,14 @@
 //!   their child and share its fate, as `walk`'s `close` decides;
 //! - a cell whose contract is past `6 × cap` items, or needs more than `cap` triangles on its
 //!   own, is omitted for certain (`ContractLowerBound`): the bake never builds it;
-//! - a cell with an omitted child is omitted without a build, unless it is the ownership
-//!   root, which root recovery v2 rebuilds over its omitted cells' stand-ins (the forecast
-//!   assumes every stand-in reaches the cap and the declaration fits its bounds: 384
-//!   frontier tiles, 256 skipped cells, 64 KiB);
+//! - a cell with an omitted child is omitted without a build;
 //! - an omitted cell hands its parent its children as a frontier when that frontier is
-//!   complete and bounded (at most [`recovery::INPUTS`] capped tiles), else nothing: the
-//!   bounded frontier only sizes the forecast's own key memory.
+//!   complete and bounded (at most [`INPUTS`] capped tiles), else nothing: the bounded
+//!   frontier only sizes the forecast's own key memory.
+//!
+//! It predicts omissions as a bake without ideal mode's quick fallback makes them. In
+//! ideal mode the bake builds a predicted omission source quick instead (a fallback), and
+//! every predicted descendant omission above it quick too: the same cells, with content.
 //!
 //! Whether a cell's own build fails is the estimate. On measured bakes every primary
 //! failure was a contraction stall or a stalled proposal, never a refused assessment: the
@@ -28,9 +29,9 @@
 use super::{
     admit_charged_scratch,
     borders::{self, Borders},
-    interfaces, recovery,
+    interfaces,
     store::TileKey,
-    Settings,
+    Settings, INPUTS,
 };
 use crate::{
     mesh_large::{
@@ -85,7 +86,7 @@ pub(crate) enum Risk {
     Low,
     Elevated,
     High,
-    /// The contract alone cannot fit the cap: the bake omits the cell without a build.
+    /// The contract alone cannot fit the cap: the bake never builds the cell ideal.
     Certain,
     /// Publishes its single coarse child (no build of its own).
     PassThrough,
@@ -96,11 +97,9 @@ pub(crate) enum Risk {
 #[serde(rename_all = "snake_case")]
 pub(crate) enum Outcome {
     Built,
-    /// Rebuilt from a bounded frontier after a descendant omission (the root only).
-    Recovered,
-    /// Omitted at its own build: an omission source.
+    /// Omitted at its own build: an omission source (in ideal mode, a quick fallback).
     Source,
-    /// Omitted because a descendant was.
+    /// Omitted because a descendant was (in ideal mode, a quick tile above a fallback).
     Descendant,
 }
 impl Outcome {
@@ -127,9 +126,9 @@ pub(crate) struct CellForecast {
     /// Linked contract items, reported also past the limit.
     pub contract_items: u64,
     pub terminal_locks: u64,
-    /// The distinct contract points of the tiles its build merges (its children's, or a
-    /// recovered root's frontier tiles'): every border point the merged input holds. `None`
-    /// for a cell omitted beside an unbounded frontier, which the bake never builds.
+    /// The distinct contract points of the tiles its build merges (its children's, or the
+    /// frontier tiles an omitted child hands up): every border point the merged input
+    /// holds. `None` for a cell omitted beside an unbounded frontier.
     pub child_points: Option<u64>,
     /// Source open edges in the cell whose loop crosses its border, and their length.
     pub crossing_open_edges: u64,
@@ -147,9 +146,8 @@ struct Handed {
     coarse: bool,
     /// The contract points of the tiles it hands up, as sorted, distinct source vertex ids
     /// (one per point key): its own contract's when it publishes, or the union of its
-    /// frontier tiles' when it is omitted with a bounded frontier (what a recovered root
-    /// merges). Points of a contract past the limit are not listed; `unlisted` counts their
-    /// linked items instead.
+    /// frontier tiles' when it is omitted with a bounded frontier. Points of a contract
+    /// past the limit are not listed; `unlisted` counts their linked items instead.
     keys: Vec<u64>,
     unlisted: u64,
     /// Its own contract's points (or linked items past the limit), as reported.
@@ -224,10 +222,10 @@ pub(crate) fn memory_need(captured: &FullCaptured, config: &TreeConfig, cap: usi
         std::mem::size_of::<Frame>() as u64
             + 8 * std::mem::size_of::<Handed>() as u64
             + (cap as u64).saturating_mul(6 * std::mem::size_of::<[u64; 3]>() as u64)
-            + 2 * recovery::INPUTS as u64 * child_key_bytes(cap),
+            + 2 * INPUTS as u64 * child_key_bytes(cap),
     ))
     // One parent's union of its children's points.
-    .saturating_add(2 * recovery::INPUTS as u64 * child_key_bytes(cap))
+    .saturating_add(2 * INPUTS as u64 * child_key_bytes(cap))
 }
 
 /// The most a child's contract points occupy: a contract within the limit has at most
@@ -404,14 +402,14 @@ fn union_points(children: &[Handed]) -> (Vec<u64>, u64) {
 }
 
 /// The capped tiles `children` hand up, when every child hands a complete frontier within
-/// the cap: the walk's `recovery::bounded` condition, at most `INPUTS` tiles.
+/// the cap, at most `INPUTS` tiles.
 fn frontier(children: &[Handed]) -> Option<u32> {
     children
         .iter()
         .try_fold((0u32, true), |(n, capped), c| {
             c.tiles.map(|t| (n.saturating_add(t), capped && c.capped))
         })
-        .filter(|&(n, capped)| capped && n > 0 && n as usize <= recovery::INPUTS)
+        .filter(|&(n, capped)| capped && n > 0 && n as usize <= INPUTS)
         .map(|(n, _)| n)
 }
 
@@ -423,7 +421,7 @@ fn drop_unbounded(frame: &mut Frame) {
         .children
         .iter()
         .try_fold(0u32, |n, c| c.tiles.map(|t| n.saturating_add(t)));
-    if omitted && tiles.is_none_or(|n| n as usize > recovery::INPUTS) {
+    if omitted && tiles.is_none_or(|n| n as usize > INPUTS) {
         frame.unbounded = true;
         for c in &mut frame.children {
             c.keys = Vec::new();
@@ -459,7 +457,6 @@ fn walk(
                  leaf: u32|
      -> Result<(), JobError> {
         let frame = stack.pop().ok_or_else(|| state("no open frame"))?;
-        let parent_depth_open = !stack.is_empty();
         let node = frame.node;
         let depth = node.depth();
         let key = TileKey {
@@ -529,8 +526,8 @@ fn walk(
                 ),
                 None => (None, None, u64::MAX, 0),
             };
-            // The tiles the build merges: its children's, or for a recovered root the
-            // bounded frontier its omitted children hand up.
+            // The tiles the build merges: its children's, or the bounded frontier its
+            // omitted children hand up.
             let (union, unlisted) = union_points(&frame.children);
             let child_points = union.len() as u64 + unlisted;
             let merged: u32 = frame
@@ -562,22 +559,10 @@ fn walk(
             };
             let has_omission = frame.children.iter().any(|c| c.omitted);
             let frontier = frontier(&frame.children);
-            let root = !parent_depth_open || borders.publication_depth(key)? == 0;
-            let recovery_allowed = settings.mutation.recovery();
-            // Root recovery v2 recovers the root over stand-ins whatever its frontier's size;
-            // a stand-in that misses the cap, or a declaration past its bounds, would leave
-            // it omitted (not forecast).
-            let recoverable = frontier.is_some() || settings.mutation.recovery_v2();
-            let outcome = if has_omission && !(root && recovery_allowed && recoverable) {
+            let outcome = if has_omission {
                 Outcome::Descendant
             } else if matches!(risk, Risk::Certain | Risk::High) {
-                if has_omission {
-                    Outcome::Descendant
-                } else {
-                    Outcome::Source
-                }
-            } else if has_omission {
-                Outcome::Recovered
+                Outcome::Source
             } else {
                 Outcome::Built
             };
@@ -823,10 +808,10 @@ mod tests {
         }
     }
 
-    /// A recovered root merges the frontier its omitted child hands up: the union of those
-    /// tiles' points and their tile count, not the omitted child's own contract.
+    /// A cell over an omitted child merges the frontier that child hands up: the union of
+    /// those tiles' points and their tile count, not the omitted child's own contract.
     #[test]
-    fn a_recovered_root_merges_the_frontier_tiles() {
+    fn a_cell_over_an_omitted_child_merges_its_frontier_tiles() {
         // A built child (points 1, 2) and an omitted child handing up three tiles whose
         // points are 2..=6 (its own contract would be different and is not used).
         let children = [

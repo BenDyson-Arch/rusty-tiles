@@ -5,8 +5,8 @@
 //! common depth-wise border contracts, then simplified to at most 8,192 triangles.
 //! Source-parameter certificates give identical same-depth edges and mixed-depth gaps
 //! bounded by the coarse geometric error / 8. Terminal leaf contacts remain exact.
-//! Impossible capped parents publish no content. A complete bounded descendant frontier
-//! may recover the ownership root under its declared delivery relation.
+//! In ideal mode a parent whose build fails is built quick instead, and so is every
+//! parent above a quick tile; a cell even the quick build cannot fit publishes no content.
 //!
 //! The stage streams: one spillable incidence pass, then a preorder walk that holds only
 //! the tiles waiting for their parent, admitted against the run's declared memory budget
@@ -32,7 +32,6 @@ pub(crate) mod error;
 pub(crate) mod forecast;
 mod geometry;
 pub(crate) mod interfaces;
-pub(crate) mod recovery;
 mod root_competition;
 pub(crate) mod scratch;
 pub(crate) mod skirt;
@@ -78,9 +77,10 @@ pub(crate) const APPEARANCE_POLICY: &str = "hlod-s3-fresh-charts: content-sized 
 
 /// Hard published triangle cap of every coarse tile (D1).
 pub(crate) const TRIANGLE_CAP: usize = 8192;
-/// Runtime, allocator slack and output-writer reserve of the stage. Includes the
-/// bounded recovery metadata: <= 8 held descriptors per ready slot and one <= 64 KiB
-/// relation. Geometry itself remains separately leased, including returned frontiers.
+/// The most tiles a parent job merges: its (at most eight) children's.
+pub(crate) const INPUTS: usize = 8;
+/// Runtime, allocator slack and output-writer reserve of the stage. Includes at most
+/// `INPUTS` held descriptors per ready slot. Geometry itself remains separately leased.
 const STAGE_RESERVE: u64 = 256 << 20;
 /// Charged workspace per merged input triangle of one parent job (`m` merged triangles,
 /// at most `3m` vertices; held children and the returned output have separate leases).
@@ -110,7 +110,7 @@ const STAGE_RESERVE: u64 = 256 << 20;
 /// and never escapes the proposal. Contraction retains its original Source through
 /// sequential reconstruction attempts, but releases construction indexes before final
 /// Source/topology checks. Boundary comparison prunes identical connected union graphs
-/// and walks flat adjacency. Complete-parent direct, CDT and recovery controls count
+/// and walks flat adjacency. Complete-parent direct and CDT controls count
 /// those overlapping lifetimes. Contract certificate/terminal storage and construction
 /// have a separate explicit allowance below, never borrowed from geometry or S2 space.
 /// The 1,700 coefficient is geometry workspace; the complete-parent controls report
@@ -118,33 +118,25 @@ const STAGE_RESERVE: u64 = 256 << 20;
 const JOB_BYTES_PER_TRIANGLE: u64 = 1700;
 /// Memory of one finished row queued for postorder writing (`walk`): its `Finished` entry
 /// with the boxed row or omission parts it owns (a P1 record, whose stuck list is cleared,
-/// a topology receipt, at most `INPUTS²` frontier keys), its map node and its two strings
+/// a topology receipt, at most `INPUTS` frontier keys), its map node and its two strings
 /// (a payload path under 64 bytes and a SHA-256 hex digest). A row waits for every earlier
 /// tile, and a built cell for its siblings (D), so up to every internal cell's row can
-/// queue: the stage charges that many (`queued_rows_bytes`). The recovered root's
-/// declaration (at most `OMITTED` cells) is charged once beside them.
+/// queue: the stage charges that many (`queued_rows_bytes`).
 fn queued_row_bytes() -> u64 {
     use std::mem::size_of;
     (size_of::<Finished>()
         + size_of::<HlodRow>()
         + size_of::<geometry::p1::Report>()
         + size_of::<geometry::TopologyReceipt>()
-        + recovery::INPUTS * recovery::INPUTS * size_of::<TileKey>()
+        + INPUTS * size_of::<TileKey>()
         + 64
         + 64
         + 64) as u64
 }
 
-/// Every internal cell's queued row (`queued_row_bytes`) and one root declaration: at most
-/// `OMITTED` scaffold cells and `FRONTIER` frontier tiles (root recovery v2), and the
-/// recovered root's frontier as its job receives it. The omitted cells' frontiers while the
-/// walk holds them are leased with the frontier labels (`recovery::LabelUnion`).
+/// Every internal cell's queued row (`queued_row_bytes`).
 fn queued_rows_bytes(internal: u64) -> u64 {
-    use std::mem::size_of;
-    internal.saturating_mul(queued_row_bytes()).saturating_add(
-        (recovery::OMITTED * size_of::<TileKey>()
-            + 2 * recovery::FRONTIER * size_of::<recovery::Input>()) as u64,
-    )
+    internal.saturating_mul(queued_row_bytes())
 }
 /// Encoded GLB, compression scratch and decoded check copy of one coarse tile.
 const JOB_ENCODE_BYTES: u64 = 16 << 20;
@@ -260,7 +252,7 @@ fn resource(message: impl Into<String>) -> JobError {
 #[serde(rename_all = "camelCase")]
 pub enum CoarseMode {
     /// Exact coarse seams: every coarse tile keeps its children's shared border contract
-    /// (D11), at the cost of a construction ladder that can omit cells.
+    /// (D11). A cell whose construction ladder fails, and every cell above it, builds quick.
     #[default]
     Ideal,
     /// Every coarse tile is its children's surface reduced to the cap with no border
@@ -780,9 +772,6 @@ pub(crate) struct HlodReport {
     pub keep_peak_waiting: u64,
     #[serde(skip)]
     pub keep_peak_held_triangles: u64,
-    /// Root recovery v2: every stand-in attempt (`StandInAttempt`); in the diagnostics.
-    #[serde(skip)]
-    pub recovery_v2_stand_ins: Vec<StandInAttempt>,
     /// D: stuck vertices it did not keep because their chord has an owner under another
     /// parent cell that comes earlier in the walk (`Borders::unordered_owner_elsewhere`).
     #[serde(skip)]
@@ -798,9 +787,7 @@ pub(crate) struct HlodReport {
     pub keep_dropped_at_settle: u64,
     /// Content-less cells (omitted coarse tiles), by cell depth, and of them the sources:
     /// cells whose exact interface (or topology plain simplification cannot reduce) needs
-    /// more triangles than the cap. Includes propagation and pass-through cells. A declared
-    /// recovery may splice these construction omissions out of the delivery tree; they
-    /// remain in this receipt and the audit sidecar.
+    /// more triangles than the cap. Includes propagation and pass-through cells.
     pub omitted_proxies: u64,
     pub omission_sources: u64,
     pub omitted_by_depth: Vec<u64>,
@@ -837,8 +824,6 @@ pub(crate) struct HlodReport {
     pub appearance_by_depth: Vec<DepthAppearance>,
     /// D5 amendment A3: published G raised above geometric G.
     pub texture_error: TextureReport,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub recovery: Option<recovery::Recovery>,
 }
 
 /// D5 amendment A3 counts: tiles whose published G the texture term set, those raised
@@ -988,9 +973,6 @@ pub struct HlodDiagnostics {
     pub last_resort_records: Vec<LastResortRecord>,
     /// Every cell where P1 ran, built or omitted (`P1Record`).
     pub p1_records: Vec<P1Record>,
-    /// Root recovery v2 (research): every stand-in attempt (first, depth, input
-    /// triangles, stand-in triangles or 0).
-    pub recovery_v2_stand_ins: Vec<StandInAttempt>,
     /// D: border vertices kept, and cells built again with their chords' final splits.
     pub kept_vertices: u64,
     pub rebuilt_cells: u64,
@@ -1079,24 +1061,6 @@ struct Closed {
     /// to half its input, so it is a genuinely coarser level, not a copy of the leaf.
     single_leaf: bool,
     ownership_root: bool,
-    recover: bool,
-    /// Root recovery v2: an omitted cell that only builds its stand-in (no own build).
-    stand_in_only: bool,
-    /// Root recovery v2: the published frontier below the recovered root (its relation),
-    /// or a stand-in-only cell's own built children.
-    frontier: Vec<recovery::Input>,
-    /// Root recovery v2: each stand-in child's surviving frontier labels, by its key.
-    stand_in_labels: Vec<(TileKey, Vec<(recovery::Canon, recovery::Label)>)>,
-    /// Root recovery v2: the walk's union of frontier labels, for the recovered root's
-    /// drop count.
-    label_union: Option<std::sync::Arc<recovery::LabelUnion>>,
-    /// Root recovery v2 was given up for this walk (its labels outgrew the budget): an
-    /// omitted cell builds no stand-in.
-    v2_off: bool,
-    /// Root recovery v2: a stand-in among its inputs holds fold faces (N3 admits them). The
-    /// cell keeps them as input (`folds_below`) and, holding any, declares a fold stage of
-    /// its own (at least 2): no published tile below declares them.
-    stand_in_folds: bool,
     /// The root's S2 runs in fixed batches, at most this many at once (the walk leases
     /// their extra queries); 0 for every other cell.
     s2_width: usize,
@@ -1159,8 +1123,7 @@ struct Frame {
     started: usize,
 }
 
-/// A finished parent: its built geometry, or the complete bounded frontier retained
-/// after omission. An empty vector means that recovery input is unavailable.
+/// A finished parent: its built geometry, or nothing after omission.
 type Done = Result<(Vec<TileGeometry>, Finished, appearance::Timing, Kept), JobError>;
 
 /// D (keep a stuck border vertex): what a cell's build kept and holds for the walk. `sites`:
@@ -1177,11 +1140,6 @@ pub(crate) struct Kept {
     pub refused_earlier: u64,
     /// Its keep rounds, when they ran.
     pub record: Option<KeepRecord>,
-    /// Root recovery v2: an omitted source cell's published frontier (its children).
-    pub frontier: Vec<recovery::Input>,
-    /// Root recovery v2: its frontier labels (`recovery::Labels`), and its stand-in attempt.
-    pub labels: Option<recovery::Labels>,
-    pub stand_in: Option<StandInAttempt>,
 }
 
 /// Keep-and-retry rounds of a cell whose whole ladder failed (D): each keeps the border
@@ -1368,7 +1326,7 @@ impl OmissionReason {
 enum Finished {
     Row(Box<HlodRow>),
     /// Omitted at its cell depth: it could not keep its interface within the cap (`source`),
-    /// or a child was omitted (propagated until a declared root recovery succeeds).
+    /// or a child was omitted (propagated to the root).
     Omitted {
         key: TileKey,
         reason: OmissionReason,
@@ -1714,8 +1672,6 @@ pub(crate) fn produce(
         .zip(cpu_started)
         .map(|(b, a)| b - a);
     diagnostics.wall_seconds = started.elapsed().as_secs_f64();
-    let rr2 = report.recovery_v2_stand_ins.clone();
-    diagnostics.recovery_v2_stand_ins = rr2.clone();
     let mut facts = serde_json::json!({
             "tiles": diagnostics.tiles,
             "jobs": diagnostics.jobs,
@@ -1725,7 +1681,6 @@ pub(crate) fn produce(
             "last_resort_stages": diagnostics.last_resort_stages,
             "last_resort_records": diagnostics.last_resort_records,
             "p1_records": diagnostics.p1_records,
-            "recovery_v2_stand_ins": rr2,
             "kept_vertices": diagnostics.kept_vertices,
             "rebuilt_cells": diagnostics.rebuilt_cells,
             "keep_peak_waiting": diagnostics.keep_peak_waiting,
@@ -2382,113 +2337,6 @@ fn keep_target(closed: &Closed, children: &[TileGeometry], cap: usize) -> usize 
     }
 }
 
-/// Root recovery v2: one stand-in attempt, as `[first, depth, input triangles, stand-in
-/// triangles, stand-in fold faces]` (triangles 0 when N3 could not reach the cap).
-#[derive(Clone, Copy, Debug, Serialize)]
-pub struct StandInAttempt(u64, u32, u64, u64, u64);
-
-/// Root recovery v2: an omitted cell's unpublished, contract-free stand-in
-/// (`geometry::free_stand_in`). Its errors are its inputs' largest, so a parent's children
-/// error covers the frontier below it; its texture sums theirs.
-fn v2_stand_in(
-    job: &Job<'_, '_>,
-    closed: &Closed,
-    children: &[TileGeometry],
-) -> Result<(Option<TileGeometry>, StandInAttempt), JobError> {
-    let key = closed.key;
-    let inputs: u64 = children.iter().map(|c| c.triangles.len() as u64).sum();
-    let cap = job.input.settings.cap;
-    let built = geometry::free_stand_in(key, children, cap, true, job.check)?;
-    let s = built.map(|b| {
-        let mut s = b.geometry;
-        s.key = key;
-        s.interface = Vec::new();
-        let most = |f: fn(&TileGeometry) -> f64| children.iter().map(f).fold(0., f64::max);
-        s.geometric_error = most(|c| c.geometric_error);
-        s.published_error = most(|c| c.published_error);
-        s.surface_error = most(|c| c.surface_error);
-        s.texture = texture_error::Sums {
-            area: children.iter().map(|c| c.texture.area).sum(),
-            texels: children.iter().map(|c| c.texture.texels).sum(),
-        };
-        s
-    });
-    let attempt = StandInAttempt(
-        key.first,
-        key.depth,
-        inputs,
-        s.as_ref().map_or(0, |s| s.triangles.len() as u64),
-        s.as_ref().map_or(0, |s| {
-            geometry::folds::fold_faces(&s.positions, &s.triangles)
-        }),
-    );
-    Ok((s, attempt))
-}
-
-/// Root recovery v2: a root whose declaration would exceed a validator bound stays
-/// omitted, with its published frontier recorded as any descendant omission's is.
-fn unrecovered_root(
-    job: &Job<'_, '_>,
-    closed: &Closed,
-    children: &[TileGeometry],
-    kept: Kept,
-) -> Done {
-    // Its built children (not its omitted children's stand-ins), at their published depth.
-    let frontier = children
-        .iter()
-        .filter(|c| !closed.stand_in_labels.iter().any(|(k, _)| *k == c.key))
-        .map(|c| {
-            Ok(TileKey {
-                depth: job.borders.publication_depth(c.key)?,
-                ..c.key
-            })
-        })
-        .collect::<Result<_, JobError>>()?;
-    let omitted = Finished::Omitted {
-        key: closed.key,
-        reason: OmissionReason::DescendantOmission,
-        frontier,
-        topology: Default::default(),
-        topology_attempts: 0,
-        construction_topology: None,
-        root_search: None,
-        p1: None,
-    };
-    Ok((Vec::new(), omitted, appearance::Timing::default(), kept))
-}
-
-/// The fold stage a tile declares (A2). Root recovery v2: folds kept from a stand-in have no
-/// declared stage below (the stand-in is never published), so a tile holding fold faces
-/// over one declares them as admitted here (at least stage 2).
-fn declared_stage(built: u8, stand_in_folds: bool, fold_faces: u64) -> u8 {
-    if stand_in_folds && fold_faces > 0 {
-        built.max(2)
-    } else {
-        built
-    }
-}
-
-/// Root recovery v2: a job's frontier labels, with its stand-in's surviving ones.
-fn stand_in_labels(
-    children: &[TileGeometry],
-    stand_ins: &[(TileKey, Vec<(recovery::Canon, recovery::Label)>)],
-    s: Option<&TileGeometry>,
-) -> recovery::Labels {
-    let (at, mut labels) = recovery::label_inputs(children, stand_ins);
-    if let Some(s) = s {
-        let mut seen = std::collections::HashSet::new();
-        for &p in &s.positions {
-            let k = recovery::canon(p);
-            if seen.insert(k) {
-                for &l in at.get(&k).into_iter().flatten() {
-                    labels.stand_in.push((k, l));
-                }
-            }
-        }
-    }
-    labels
-}
-
 /// The contract of a quick cell: no interface, at the cell's published scale.
 fn free_contract(job: &Job<'_, '_>, key: TileKey) -> Result<borders::Contract, JobError> {
     Ok(borders::Contract {
@@ -2673,7 +2521,6 @@ fn build_tile(
     keep: bool,
 ) -> Done {
     let (captured, settings, check) = (job.input.captured, &job.input.settings, job.check);
-    // `--coarseMode quick` builds every coarse cell quick (it has no root recovery).
     // Why the cell builds quick, if it does: quick mode builds every coarse cell quick; in
     // ideal mode a cell over a quick child does (an ideal build cannot stand over a quick
     // border), and a cell whose ideal build fails falls back to quick (below).
@@ -2701,48 +2548,6 @@ fn build_tile(
                 overlay,
             )?
             .filter(|c| c.minimum_triangles() <= settings.cap)
-    };
-    if closed.stand_in_only {
-        // Root recovery v2: a cell with an omitted child builds only its stand-in.
-        let (s, attempt) = v2_stand_in(job, closed, &children)?;
-        kept.stand_in = Some(attempt);
-        kept.labels = Some(stand_in_labels(
-            &children,
-            &closed.stand_in_labels,
-            s.as_ref(),
-        ));
-        let omitted = Finished::Omitted {
-            key: closed.key,
-            reason: OmissionReason::DescendantOmission,
-            frontier: closed.frontier.iter().map(|c| c.key).collect(),
-            topology: Default::default(),
-            topology_attempts: 0,
-            construction_topology: None,
-            root_search: None,
-            p1: None,
-        };
-        return Ok((
-            s.into_iter().collect(),
-            omitted,
-            appearance::Timing::default(),
-            kept,
-        ));
-    }
-    // Root recovery v2: the recovered root's frontier labels by point, for its drop count.
-    let root_labels = closed.label_union.as_ref().map(|u| {
-        (
-            u,
-            recovery::label_inputs(&children, &closed.stand_in_labels),
-        )
-    });
-    let recovery = if closed.recover {
-        match recovery::declare_v2(job, closed.key, closed.frontier.clone())? {
-            Some(r) => Some(r),
-            // Past a declaration bound: the root stays omitted, as without recovery.
-            None => return unrecovered_root(job, closed, &children, kept),
-        }
-    } else {
-        None
     };
     let mut prepared = None;
     let mut topology_attempts = 0;
@@ -2878,12 +2683,7 @@ fn build_tile(
     };
     // D: a cell whose whole ladder failed keeps the border vertices P1 could not remove,
     // splitting its chords there, for up to `KEEP_ROUNDS` rounds of P1 alone.
-    if keep
-        && !quick
-        && outcome.built.is_none()
-        && !closed.recover
-        && settings.mutation.keep_stuck()
-    {
+    if keep && !quick && outcome.built.is_none() && settings.mutation.keep_stuck() {
         if let Some(base) = &contract {
             let (key, depth, cap) = (closed.key, closed.key.depth, settings.cap);
             let caps = [keep_target(closed, &children, cap), cap];
@@ -3022,12 +2822,6 @@ fn build_tile(
             }
         }
     }
-    #[cfg(test)]
-    if settings.mutation.omit_recovery_input() && closed.key.first == 0 && closed.key.depth == 1 {
-        outcome.built = None;
-        prepared = None;
-        published_topology_attempt = None;
-    }
     let mut root_competition = if (closed.ownership_root
         || job.borders.publication_depth(closed.key)? == 0)
         && !quick
@@ -3060,17 +2854,8 @@ fn build_tile(
     } else {
         None
     };
-    #[cfg(test)]
-    if closed.recover && settings.mutation == Mutation::RefuseRecoveryRoot {
-        outcome.built = None;
-    }
     // Ideal mode: a cell whose ideal build published nothing builds quick instead.
-    if outcome.built.is_none()
-        && !quick
-        && !closed.recover
-        && !closed.stand_in_only
-        && settings.mutation.fallback()
-    {
+    if outcome.built.is_none() && !quick && settings.mutation.fallback() {
         if let Some(q) = quick_build(job, closed, &children, &mut query, &mut nearest)? {
             outcome.built = Some(q.built);
             prepared = Some(q.prepared);
@@ -3080,19 +2865,15 @@ fn build_tile(
         }
     }
     let Some(mut built) = outcome.built else {
-        // Construction failed: retain only a complete bounded descendant frontier.
+        // Construction failed (with the quick fallback, where it runs): the cell publishes
+        // no content.
         let construction_topology = audit
             .filter(|_| !outcome.construction_dropped.is_empty())
             .map(|a| a.construction(closed.key, &outcome.construction_dropped))
             .transpose()?;
         let omitted = Finished::Omitted {
             key: closed.key,
-            // A refused recovery leaves the original ownership omission in place.
-            // Its source is still below this root; the attempted bypass does not
-            // change that relation or expose deeper inputs as direct children.
-            reason: if closed.recover {
-                OmissionReason::DescendantOmission
-            } else if outcome.contraction_failed {
+            reason: if outcome.contraction_failed {
                 OmissionReason::ContractionStalled
             } else if contract.is_some() {
                 OmissionReason::RemeshStalled
@@ -3101,13 +2882,6 @@ fn build_tile(
             },
             frontier: children
                 .iter()
-                .filter(|c| {
-                    recovery.as_ref().is_none_or(|r| {
-                        !r.omitted
-                            .iter()
-                            .any(|k| k.first <= c.key.first && c.key.end <= k.end)
-                    })
-                })
                 .map(|c| {
                     Ok(TileKey {
                         depth: job.borders.publication_depth(c.key)?,
@@ -3126,38 +2900,6 @@ fn build_tile(
                 .map(|r| (nearest.stats, r.cpu_seconds, r.timing)),
             construction_topology,
         };
-        // The root has no parent to pass a stand-in to.
-        let root = closed.ownership_root || job.borders.publication_depth(closed.key)? == 0;
-        if settings.mutation.recovery_v2()
-            && settings.coarse == CoarseMode::Ideal
-            && !closed.recover
-            && !closed.v2_off
-            && !root
-        {
-            // Root recovery v2: pass up the stand-in and the published frontier.
-            kept.frontier = children
-                .iter()
-                .map(|c| {
-                    Ok(recovery::Input {
-                        key: TileKey {
-                            depth: job.borders.publication_depth(c.key)?,
-                            ..c.key
-                        },
-                        triangles: c.triangles.len() as u32,
-                    })
-                })
-                .collect::<Result<_, JobError>>()?;
-            let (s, attempt) = v2_stand_in(job, closed, &children)?;
-            kept.stand_in = Some(attempt);
-            kept.labels = Some(stand_in_labels(&children, &[], s.as_ref()));
-            return Ok((
-                s.into_iter().collect(),
-                omitted,
-                appearance::Timing::default(),
-                kept,
-            ));
-        }
-        // No stand-in (recovery off, or the recovered root itself failed): nothing to pass up.
         return Ok((Vec::new(), omitted, appearance::Timing::default(), kept));
     };
     // A3: how far apart the layers of its folds lie, against its children (reported).
@@ -3229,16 +2971,7 @@ fn build_tile(
             .zip(appearance_start)
             .map_or(0., |(b, a)| b - a);
     }
-    // Root recovery v2: drops count against the delivered frontier, as the validator
-    // recounts them, not against the stand-ins the root was built from.
-    let declared = match &root_labels {
-        Some((union, (at, labels))) => {
-            let mut union = recovery::LabelUnion::clone(union);
-            union.add(labels);
-            union.dropped(at, positions.decoded.iter().map(|&p| recovery::canon(p)))
-        }
-        None => built.topology.dropped_components,
-    };
+    let declared = built.topology.dropped_components;
     #[cfg(test)]
     let declared = if settings.mutation == Mutation::UndeclaredDrop
         && built.topology.coarse_dropped_components > 0
@@ -3254,7 +2987,7 @@ fn build_tile(
     let fold_faces = geometry::folds::fold_faces(&positions.decoded, &tile.triangles[..surface]);
     // A2: a last resort declares its stage; a tile over admitted folds that kept some
     // declares them as stage 0.
-    let stage = declared_stage(built.last_resort_stage, closed.stand_in_folds, fold_faces);
+    let stage = built.last_resort_stage;
     let carries_folds = fold_faces > 0 && (stage >= 2 || closed.folds_below);
     let last_resort = (stage > 0 || carries_folds).then_some((stage, fold_faces));
     #[cfg(test)]
@@ -3271,7 +3004,6 @@ fn build_tile(
         encode::Declarations {
             dropped: declared,
             last_resort,
-            recovery: recovery.is_some(),
             quick: quick_built
                 .as_ref()
                 .map(|q| (q.surface_triangles, q.skirt_length)),
@@ -3341,7 +3073,6 @@ fn build_tile(
         error_policy: certify::POLICY,
         measurement,
         root_competition,
-        recovery,
         nearest_search: nearest.stats,
         certification_cpu_seconds,
         error_cpu_seconds,
@@ -3358,11 +3089,13 @@ fn build_tile(
         stopping_bound: built.stopping,
         protected_faces: built.protected_faces,
         retries: built.retries,
-        last_resort: built.last_resort,
+        // A quick tile declares stage 3 (its drops are N3's) but is no last-resort build: a
+        // fallback does not inherit the failed ladder's retry.
+        last_resort: built.last_resort && quick_built.is_none(),
         last_resort_stage: stage,
         retry: outcome
             .retry
-            .filter(|_| built.last_resort)
+            .filter(|_| built.last_resort && quick_built.is_none())
             .map(|r| (r, refused)),
         p1: outcome.p1.map(|mut r| {
             r.stuck = Vec::new();
@@ -3645,7 +3378,7 @@ fn walk(
     // The decode slot stays outside the walk's leases: chain loads hold it in turn.
     let ledger = Ledger::new(plan.ledger_bytes.saturating_sub(plan.decode_bytes));
     let job_bytes = plan.job_bytes;
-    // The most a job merges: eight capped built inputs, including a recovery frontier.
+    // The most a job merges: eight capped built inputs.
     let job_inputs = input
         .config
         .leaf_triangles()
@@ -3691,29 +3424,15 @@ fn walk(
     let mut spans: Vec<utilisation::CellSpan> = Vec::new();
     let pool_started = std::time::Instant::now();
     let keep = std::cell::RefCell::new(KeepWalk::default());
-    // Root recovery v2: every stand-in attempt, in arrival order (sorted after the walk).
-    let attempts = std::cell::RefCell::new(Vec::<StandInAttempt>::new());
     let outcome = pool.in_place_scope(|scope| -> Result<(), JobError> {
         type Message = (u64, u64, HeldDone, Option<utilisation::CellSpan>);
         let (sender, receiver) = mpsc::channel::<Message>();
         let mut stack: Vec<Frame> = Vec::new();
-        // Finished children: one built tile, a complete frontier, or unavailable input.
+        // Finished children: one built tile, or nothing for an omitted cell.
         let mut ready: HashMap<u64, Vec<store::spill::Held>> = HashMap::new();
         let omitted_ids = std::cell::RefCell::new(std::collections::HashSet::<u64>::new());
-        // Root recovery v2: each omitted cell's published frontier, by walk id.
-        let frontier_of = std::cell::RefCell::new(HashMap::<u64, Vec<recovery::Input>>::new());
-        // Root recovery v2: the frontier labels' union, and each stand-in's surviving labels.
-        let label_union = std::cell::RefCell::new(recovery::LabelUnion::default());
-        let label_leases =
-            std::cell::RefCell::new(Vec::<crate::mesh_large::resources::Lease>::new());
-        let label_charged = std::cell::Cell::new(0u64);
-        let v2_off = std::cell::Cell::new(false);
         // The root's extra S2 batches' memory (`Closed::s2_width`), held to the walk's end.
         let root_lease = std::cell::RefCell::new(None::<crate::mesh_large::resources::Lease>);
-        // Root recovery v2: omitted cells whose stand-in holds fold faces.
-        let si_folds = std::cell::RefCell::new(std::collections::HashSet::<u64>::new());
-        let si_labels =
-            std::cell::RefCell::new(HashMap::<u64, Vec<(recovery::Canon, recovery::Label)>>::new());
         // Finished tiles holding admitted folds (A2), by walk id.
         let carriers = std::cell::RefCell::new(std::collections::HashSet::<u64>::new());
         let mut pending: Vec<Closed> = Vec::new();
@@ -3738,17 +3457,18 @@ fn walk(
                 let (depth, start) = (closed.key.depth, std::time::Instant::now());
                 let done = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                     let mut built = build_tile(job, &closed, children, audit, &overlay, keep)?;
-                    // Reloaded inputs remain charged if failure returns the frontier, or
-                    // when they are held for a second build (D). Resident inputs already own
+                    // Reloaded inputs remain charged when they are held for a second
+                    // build (D). Resident inputs already own
                     // their leases. A successful output takes only its own part of the
                     // existing job admission.
                     let mut lease = job_lease;
                     for tile in built.0.iter_mut().chain(built.3.children.iter_mut()) {
                         let held = tile.check_charge()?;
                         if tile.lease.is_none() {
-                            tile.lease = Some(lease.split(held).ok_or_else(|| {
-                                state("returned frontier exceeds its job admission")
-                            })?);
+                            tile.lease =
+                                Some(lease.split(held).ok_or_else(|| {
+                                    state("returned tile exceeds its job admission")
+                                })?);
                         }
                     }
                     Ok(built)
@@ -3833,56 +3553,9 @@ fn walk(
                     .children
                     .iter()
                     .any(|c| omitted_ids.borrow().contains(c));
-                // Quick mode has no root recovery: a recovered root is an ideal build,
-                // which cannot stand over quick children. An omitted quick cell's
-                // ancestors are omitted.
-                let root = settings.mutation.recovery()
-                    && settings.coarse == CoarseMode::Ideal
-                    && (pending[i].ownership_root
-                        || job.borders.publication_depth(pending[i].key)? == 0);
-                // Root recovery v2: with every omitted child's stand-in ready, the cell
-                // builds its own stand-in (or, at the root, the recovered root) over the
-                // published frontier below it, in rank order.
-                let v2 = settings.mutation.recovery_v2()
-                    && settings.coarse == CoarseMode::Ideal
-                    && !v2_off.get();
-                let v2_frontier = if has_omission
-                    && v2
-                    && pending[i].children.iter().all(|c| !ready[c].is_empty())
-                {
-                    let (mut keys, mut local, mut whole) = (Vec::new(), Vec::new(), true);
-                    for c in &pending[i].children {
-                        if omitted_ids.borrow().contains(c) {
-                            match frontier_of.borrow().get(c) {
-                                Some(f) => keys.extend(f.iter().cloned()),
-                                None => whole = false,
-                            }
-                        } else {
-                            for g in &ready[c] {
-                                let input = recovery::Input {
-                                    key: TileKey {
-                                        depth: job.borders.publication_depth(g.key())?,
-                                        ..g.key()
-                                    },
-                                    triangles: u32::try_from(g.triangles()).unwrap_or(u32::MAX),
-                                };
-                                local.push(input.clone());
-                                keys.push(input);
-                            }
-                        }
-                    }
-                    (whole && keys.len() <= recovery::FRONTIER).then_some((keys, local))
-                } else {
-                    None
-                };
-                if has_omission && v2_frontier.is_none() {
-                    for c in &pending[i].children {
-                        frontier_of.borrow_mut().remove(c);
-                        si_labels.borrow_mut().remove(c);
-                    }
+                if has_omission {
                     let closed = pending.remove(i);
-                    // Root recovery v2 found no stand-in for some child: the omission
-                    // propagates and nothing is retained.
+                    // An omitted child: the omission propagates and nothing is retained.
                     let retained = Vec::new();
                     let mut frontier = Vec::new();
                     for c in &closed.children {
@@ -3931,8 +3604,7 @@ fn walk(
                 }
                 // D: a cell builds once its chords' co-owners under other parents that come
                 // before it are final, so it reads their splits (`Borders::co_owner_groups`).
-                // A stand-in has no chords (v2).
-                if v2_frontier.is_none() || root {
+                {
                     let id = pending[i].id;
                     let mut k = keep.borrow_mut();
                     if let std::collections::hash_map::Entry::Vacant(e) = k.earlier.entry(id) {
@@ -3978,8 +3650,6 @@ fn walk(
                     break;
                 };
                 let mut closed = pending.remove(i);
-                closed.recover = has_omission;
-                closed.v2_off = v2_off.get();
                 // The root runs as many batches at once as the workers and the ledger
                 // admit, each with its own query and frontier. The results do not depend
                 // on it.
@@ -3997,39 +3667,10 @@ fn walk(
                     }
                     closed.s2_width = width;
                 }
-                closed.stand_in_folds = closed
+                closed.folds_below = closed
                     .children
                     .iter()
-                    .any(|c| si_folds.borrow().contains(c));
-                if let Some((keys, local)) = v2_frontier {
-                    for c in &closed.children {
-                        frontier_of.borrow_mut().remove(c);
-                        if let Some(list) = si_labels.borrow_mut().remove(c) {
-                            let key = ready[c][0].key();
-                            closed.stand_in_labels.push((key, list));
-                        }
-                    }
-                    if root {
-                        closed.label_union =
-                            Some(std::sync::Arc::new(label_union.borrow().clone()));
-                    }
-                    if root {
-                        closed.frontier = keys;
-                    } else {
-                        closed.recover = false;
-                        closed.stand_in_only = true;
-                        closed.frontier = local;
-                        frontier_of.borrow_mut().insert(closed.id, keys);
-                    }
-                }
-                for c in &closed.children {
-                    omitted_ids.borrow_mut().remove(c);
-                }
-                closed.folds_below = closed.stand_in_folds
-                    || closed
-                        .children
-                        .iter()
-                        .any(|c| carriers.borrow().contains(c));
+                    .any(|c| carriers.borrow().contains(c));
                 if closed.folds_below {
                     carriers.borrow_mut().insert(closed.id);
                 }
@@ -4115,67 +3756,7 @@ fn walk(
                 .map_err(|_| state("HLOD worker ended without a result"))?;
             *inflight -= 1;
             spans.extend(span);
-            let (geometry, row, timing, mut kept) = done?;
-            if let Some(attempt) = kept.stand_in.take() {
-                if attempt.4 > 0 {
-                    si_folds.borrow_mut().insert(id);
-                }
-                attempts.borrow_mut().push(attempt);
-            }
-            if let Some(labels) = kept.labels.take().filter(|_| !v2_off.get()) {
-                label_union.borrow_mut().add(&labels);
-                if matches!(row, Finished::Omitted { .. }) {
-                    si_labels.borrow_mut().insert(id, labels.stand_in);
-                }
-                // Charge the labels as they grow: the walk's union, the recovered root's
-                // snapshot, its job's working copy and `dropped`'s class sets (5x), the
-                // stand-ins' lists, and the omitted cells' published frontiers.
-                let held: u64 = si_labels
-                    .borrow()
-                    .values()
-                    .map(|l| (l.len() * 20 * 16 / 7) as u64)
-                    .sum();
-                let frontiers: u64 = frontier_of
-                    .borrow()
-                    .values()
-                    .map(|f| (f.len() * std::mem::size_of::<recovery::Input>() * 16 / 7) as u64)
-                    .sum();
-                let need = 5 * label_union.borrow().bytes() + held + frontiers;
-                let charged = label_charged.get();
-                if need > charged {
-                    let lease = loop {
-                        if let Some(lease) = ledger.try_lease(need - charged, 0) {
-                            break Some(lease);
-                        }
-                        if !spill.borrow_mut().spill_one(ready)? {
-                            break None;
-                        }
-                    };
-                    match lease {
-                        Some(lease) => {
-                            label_leases.borrow_mut().push(lease);
-                            label_charged.set(need);
-                        }
-                        None => {
-                            // Past the budget: give root recovery up for this walk. Every
-                            // later omission propagates, as without it, and the root stays
-                            // omitted; the labels' memory is released.
-                            v2_off.set(true);
-                            *label_union.borrow_mut() = recovery::LabelUnion::default();
-                            si_labels.borrow_mut().clear();
-                            frontier_of.borrow_mut().clear();
-                            label_leases.borrow_mut().clear();
-                            label_charged.set(0);
-                        }
-                    }
-                }
-            }
-            if matches!(row, Finished::Omitted { .. }) && !kept.frontier.is_empty() && !v2_off.get()
-            {
-                frontier_of
-                    .borrow_mut()
-                    .insert(id, std::mem::take(&mut kept.frontier));
-            }
+            let (geometry, row, timing, kept) = done?;
             {
                 let mut k = keep.borrow_mut();
                 if k.rebuilding.remove(&id) {
@@ -4367,9 +3948,6 @@ fn walk(
                 if let Some(audit) = audit {
                     row.audit_record = Some(audit.tile(&row, &contract)?);
                 }
-                if row.recovery.is_some() {
-                    report.recovery.clone_from(&row.recovery);
-                }
                 tally(report, &row);
                 serde_json::to_writer(&mut writer, &row).map_err(|e| state(e.to_string()))?;
                 writer
@@ -4463,13 +4041,6 @@ fn walk(
                 children: frame.children,
                 single_leaf,
                 ownership_root: stack.is_empty(),
-                recover: false,
-                stand_in_only: false,
-                frontier: Vec::new(),
-                stand_in_labels: Vec::new(),
-                label_union: None,
-                v2_off: false,
-                stand_in_folds: false,
                 s2_width: 0,
                 folds_below: false,
             };
@@ -4618,9 +4189,6 @@ fn walk(
     let pool_ended = std::time::Instant::now();
     outcome?;
     let keep = keep.into_inner();
-    let mut attempts = attempts.into_inner();
-    attempts.sort_unstable_by_key(|a| (a.1, a.0));
-    report.recovery_v2_stand_ins = attempts;
     report.kept_vertices = keep.kept_vertices;
     report.rebuilt_cells = keep.rebuilt;
     report.keep_peak_waiting = keep.peak_waiting;

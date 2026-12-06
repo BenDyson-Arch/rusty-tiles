@@ -2970,7 +2970,7 @@ fn a_parent_whose_interface_cannot_fit_is_omitted_not_refused() {
         &work.path().join("capped"),
         &Run {
             cap: 12,
-            mutation: Mutation::NoReliefNoRecovery,
+            mutation: Mutation::NoReliefNoFallback,
             ..Run::default()
         },
     )
@@ -3271,7 +3271,7 @@ fn omitted_cells_refine_whenever_they_are_visible() {
             &work.path().join(format!("cap{cap}")),
             &Run {
                 cap,
-                mutation: Mutation::NoReliefNoRecovery,
+                mutation: Mutation::NoReliefNoFallback,
                 ..Run::default()
             },
         )
@@ -4063,7 +4063,7 @@ fn omitted_cells_are_not_measured_and_errors_stay_monotone() {
             &work.path().join(format!("cap{cap}")),
             &Run {
                 cap,
-                mutation: Mutation::NoReliefNoRecovery,
+                mutation: Mutation::NoReliefNoFallback,
                 ..Run::default()
             },
         )
@@ -5833,7 +5833,7 @@ fn border_relief_builds_noisy_border_cells_that_d11_omits() {
     let d11 = stage(
         &input,
         &work.path().join("d11"),
-        &relief_run(Mutation::NoRelief),
+        &relief_run(Mutation::NoReliefNoFallback),
     )
     .unwrap();
     assert!(!omission_receipt("noisy sheet, D11 alone", &d11));
@@ -6177,7 +6177,8 @@ fn last_resort_tiles(dir: &Path) -> Vec<(u64, u64, u64, u64)> {
 
 /// A folded-sheet run on develop's strategies only and on the full build: the coarse cells
 /// develop publishes, and the full run's staged directory. Without `relief`, both runs use
-/// D11's ladder alone (A1 off).
+/// D11's ladder alone (A1 off), without the quick fallback, so cells it cannot build stay
+/// omitted.
 fn last_resort_case(
     name: &str,
     sheet: Mesh,
@@ -6188,7 +6189,7 @@ fn last_resort_case(
     let (reference, full) = if relief {
         (Mutation::Develop, Mutation::None)
     } else {
-        (Mutation::DevelopNoRelief, Mutation::NoRelief)
+        (Mutation::DevelopNoRelief, Mutation::NoReliefNoFallback)
     };
     let develop = stage(
         &input,
@@ -6668,9 +6669,10 @@ fn root_competition_city_sweep() {
 
 /// The bounded natural search found no own-root recovery: N3 is already part of
 /// incumbent construction. These are the closest actual refusals, not injected
-/// failures: a challenger that fails prepare, and a propagated descendant omission. P1 is
-/// off: it builds both cells before the ladder (`every_ladder_build_publishes_with_its_record`
-/// covers the candidate's record).
+/// failures: a challenger that fails prepare, and a descendant whose ideal build fails
+/// (it falls back to quick, and the root above it builds quick, with no competition). P1
+/// is off: it builds both cells before the ladder
+/// (`every_ladder_build_publishes_with_its_record` covers the candidate's record).
 #[test]
 fn root_competition_preserves_natural_guard_and_descendant_refusals() {
     for (name, source) in [
@@ -6714,19 +6716,17 @@ fn root_competition_preserves_natural_guard_and_descendant_refusals() {
                 root["rootCompetition"]["baselineG"]
             );
         } else {
-            // Root recovery v2: the propagated omission no longer costs the root, which
-            // declares version 2 over the published frontier.
+            // The failed cells fall back to quick; the root, above them, builds quick and
+            // runs no competition. Nothing is omitted.
             let root = rr.iter().find(|r| r["depth"] == 0).unwrap();
-            assert_eq!(root["recovery"]["version"], 2, "{root}");
+            assert!(!root["quick"].is_null(), "{root}");
+            assert!(root.get("rootCompetition").is_none(), "{root}");
+            assert!(rr.iter().any(|r| r["quick"]["reason"] == "fallback"));
             let manifest: Value =
                 serde_json::from_slice(&fs::read(dirs[1].join("manifest.json")).unwrap()).unwrap();
             let h = &manifest["hlod"];
-            assert!(h["omissionSources"].as_u64().unwrap() > 0);
-            assert!(h["omittedProxies"].as_u64().unwrap() > h["omissionSources"].as_u64().unwrap());
-            println!(
-                "natural {name}: omitted={} sources={}",
-                h["omittedProxies"], h["omissionSources"]
-            );
+            assert_eq!(h["omittedProxies"], 0, "{h}");
+            assert_eq!(h["coarseMode"], "ideal", "{h}");
         }
         for (side, dir) in dirs.iter().enumerate() {
             published_and_valid(&format!("natural {name} {side}"), dir, work.path());
@@ -6735,9 +6735,10 @@ fn root_competition_preserves_natural_guard_and_descendant_refusals() {
 }
 
 #[test]
-fn root_competition_natural_own_root_refusal_remains_omitted() {
+fn root_competition_natural_own_root_refusal_falls_back_to_quick() {
     // Closest natural case found: only the root fails, but the full-cap N3
-    // challenger fails too. This is not positive evidence of natural recovery.
+    // challenger fails too. This is not positive evidence of natural recovery. The root
+    // then falls back to quick, so nothing is omitted.
     let work = tempfile::tempdir().unwrap();
     let input = write_gltf(
         &work.path().join("src"),
@@ -6756,13 +6757,16 @@ fn root_competition_natural_own_root_refusal_remains_omitted() {
         )
         .unwrap();
         assert!(rows(&dir.join("leaves.jsonl")).len() > 1);
-        assert!(rows(&dir.join("proxies.jsonl")).is_empty());
+        let proxies = rows(&dir.join("proxies.jsonl"));
+        assert_eq!(proxies.len(), 1);
+        assert_eq!(proxies[0]["quick"]["reason"], "fallback", "{}", proxies[0]);
         let manifest: Value =
             serde_json::from_slice(&fs::read(dir.join("manifest.json")).unwrap()).unwrap();
         let h = &manifest["hlod"];
-        assert_eq!(h["omittedProxies"], 1);
-        assert_eq!(h["omissionSources"], 1);
-        assert_eq!(h["omittedByDepth"], json!([1, 0]));
+        assert_eq!(h["omittedProxies"], 0);
+        assert_eq!(h["omissionSources"], 0);
+        assert_eq!(h["omittedByDepth"], json!([0, 0]));
+        assert_eq!(h["coarseMode"], "ideal");
         published_and_valid("natural own-root refusal", &dir, work.path());
     }
 }
@@ -6934,93 +6938,6 @@ fn n1_builds_where_p1_does_not_complete() {
             "{name}: {p1:?}"
         );
     }
-}
-
-/// Inject one depth-1 construction failure; recovery must use its complete leaves,
-/// preserve all other payloads, measure the root normally and validate final delivery.
-#[test]
-fn descendant_recovery_is_complete_measured_and_job_and_spill_invariant() {
-    let work = tempfile::tempdir().unwrap();
-    let source = grid((16, 16), (0., 100.), (0., 100.), &bump, [0.4, 0.5, 0.3, 1.]);
-    let input = write_gltf(&work.path().join("src"), &[source]);
-    let variants = [
-        (1, Mutation::OmitRecoveryInputNoRecovery),
-        (1, Mutation::OmitRecoveryInput),
-        (3, Mutation::OmitRecoveryInput),
-        (3, Mutation::OmitRecoveryInputSpill),
-        (3, Mutation::RefuseRecoveryRoot),
-    ];
-    let dirs: Vec<_> = variants
-        .into_iter()
-        .enumerate()
-        .map(|(i, (jobs, mutation))| {
-            stage(
-                &input,
-                &work.path().join(format!("run-{i}")),
-                &Run {
-                    leaf_triangles: 64,
-                    cap: 100,
-                    jobs,
-                    mutation,
-                    budget: Some(4 << 30),
-                    ..s2_run()
-                },
-            )
-            .unwrap()
-        })
-        .collect();
-    let baseline = rows(&dirs[0].join("proxies.jsonl"));
-    assert!(baseline.iter().all(|r| r["depth"] != 0));
-    for dir in &dirs[1..4] {
-        let candidate = rows(&dir.join("proxies.jsonl"));
-        let root = candidate
-            .iter()
-            .find(|r| r["depth"] == 0)
-            .expect("root recovered");
-        assert!(root["recovery"]["frontier"].as_array().unwrap().len() <= 8);
-        assert_eq!(root["recovery"]["omitted"].as_array().unwrap().len(), 1);
-        assert!(
-            root["geometricError"].as_f64().unwrap() >= root["childrenError"].as_f64().unwrap()
-        );
-        assert!(
-            root["measurement"]["areaSamplesPerDirection"]
-                .as_u64()
-                .unwrap()
-                >= 2048
-        );
-        for old in &baseline {
-            let new = candidate.iter().find(|r| r["uri"] == old["uri"]).unwrap();
-            assert_eq!(old["sha256"], new["sha256"]);
-            assert_eq!(old["geometricError"], new["geometricError"]);
-        }
-        assert_eq!(files(&dirs[0], "leaves"), files(dir, "leaves"));
-        published_and_valid("descendant recovery", dir, work.path());
-    }
-    assert_eq!(published(&dirs[1]), published(&dirs[2]));
-    assert_eq!(published(&dirs[1]), published(&dirs[3]));
-    let (mut original, mut refused_output) = (published(&dirs[0]), published(&dirs[4]));
-    // The failed attempt changes input-work and query counters, not publication.
-    original.remove("manifest.json");
-    refused_output.remove("manifest.json");
-    assert_eq!(original, refused_output);
-    let manifest = |dir: &Path| -> Value {
-        serde_json::from_slice(&fs::read(dir.join("manifest.json")).unwrap()).unwrap()
-    };
-    let (before, refused) = (manifest(&dirs[0]), manifest(&dirs[4]));
-    for count in ["omittedProxies", "omissionSources", "omittedByDepth"] {
-        assert_eq!(before["hlod"][count], refused["hlod"][count], "{count}");
-    }
-    assert!(refused["hlod"]["recovery"].is_null());
-    assert!(refused["hlod"]["maxJobInputTriangles"].as_u64().unwrap() <= 8 * 100);
-    assert!(
-        refused["hlod"]["errorMeasurement"]["nearest"]["searches"]
-            .as_u64()
-            .unwrap()
-            > before["hlod"]["errorMeasurement"]["nearest"]["searches"]
-                .as_u64()
-                .unwrap()
-    );
-    published_and_valid("refused descendant recovery", &dirs[4], work.path());
 }
 
 /// #338: the coarse stage's decode charge follows the largest encoded image at its actual
@@ -7374,13 +7291,7 @@ fn a_queued_row_is_charged_within_its_bound() {
     assert!(key.uri().len() <= 64, "{}", key.uri());
     let bound = super::queued_row_bytes();
     assert!(bound < 8 << 10, "{bound}");
-    assert_eq!(
-        super::queued_rows_bytes(1000),
-        1000 * bound
-            + (256 * std::mem::size_of::<super::store::TileKey>()
-                + 2 * super::recovery::FRONTIER * std::mem::size_of::<super::recovery::Input>())
-                as u64
-    );
+    assert_eq!(super::queued_rows_bytes(1000), 1000 * bound);
 }
 
 /// D keeps no vertex on a chord that has an owner under another parent cell earlier in the
@@ -7431,8 +7342,8 @@ fn a_stalled_cell_keeps_no_vertex_on_a_chord_with_an_earlier_owner_elsewhere() {
 
 /// D: a cell whose whole ladder fails keeps the border vertices P1 could not remove,
 /// splitting the chords it shares; the co-owners of those chords build again with the same
-/// pieces, so the archive validates with exact seams. Without keeping them the same cell is
-/// omitted.
+/// pieces, so the archive validates with exact seams. Without keeping them the same cell
+/// falls back to quick.
 #[test]
 fn a_stalled_cell_keeps_its_border_vertices() {
     let work = tempfile::tempdir().unwrap();
@@ -7471,10 +7382,15 @@ fn a_stalled_cell_keeps_its_border_vertices() {
     assert_eq!(d["keep_records"][0]["kept"], d["kept_vertices"], "{d}");
     assert_eq!(d["omitted_proxies"], 0, "{d}");
     published_and_valid("kept border vertices", &dir, work.path());
+    // Without keeping them the stalled cell falls back to quick (nothing is omitted).
     let control = stage(&input, &work.path().join("omit"), &run(false)).unwrap();
     let c = diagnostics(&control);
     assert_eq!(c["kept_vertices"], 0, "{c}");
-    assert!(c["omitted_proxies"].as_u64().unwrap() > 0, "{c}");
+    assert_eq!(c["omitted_proxies"], 0, "{c}");
+    assert!(
+        c["quick"]["reasons"]["fallback"].as_u64().unwrap() > 0,
+        "{c}"
+    );
 }
 
 #[test]
@@ -7521,213 +7437,6 @@ fn explore_leaf_sided_chords() {
             );
         }
     }
-}
-
-/// Root recovery v2: a stalled depth-2 cell (D off) is omitted, and its omission no
-/// longer costs the root. Every omitted cell passes up a contract-free stand-in within the
-/// cap, the root builds over them and declares version 2 over the whole published frontier,
-/// the archive validates, and the output is the same with 1 and 4 workers.
-#[test]
-fn root_recovery_v2_recovers_the_root_over_stand_ins() {
-    let work = tempfile::tempdir().unwrap();
-    let source = grid(
-        (64, 64),
-        (0., 100.),
-        (0., 100.),
-        &|_, _| 0.,
-        [0.4, 0.5, 0.3, 1.],
-    );
-    let input = write_gltf(&work.path().join("src"), &[source]);
-    let run = |jobs| Run {
-        leaf_triangles: 64,
-        cap: 100,
-        jobs,
-        mutation: Mutation::KeepAt(2, false, 0),
-        budget: Some(4 << 30),
-        ..s2_run()
-    };
-    let on = stage(&input, &work.path().join("j4"), &run(4)).unwrap();
-    let one = stage(&input, &work.path().join("j1"), &run(1)).unwrap();
-    assert!(published(&on) == published(&one));
-    let root = rows(&on.join("proxies.jsonl"))
-        .into_iter()
-        .find(|r| r["depth"] == 0)
-        .expect("v2 builds the root");
-    let recovery = &root["recovery"];
-    assert_eq!(recovery["version"], 2, "{root}");
-    let frontier = recovery["frontier"].as_array().unwrap();
-    assert!(
-        frontier.len() > 8,
-        "a frontier v1 could not take: {recovery}"
-    );
-    let resources: Value =
-        serde_json::from_slice(&fs::read(on.join("resources.json")).unwrap()).unwrap();
-    let stand_ins = resources["hlod"]["diagnostics"]["recovery_v2_stand_ins"]
-        .as_array()
-        .unwrap()
-        .clone();
-    assert!(!stand_ins.is_empty());
-    for s in &stand_ins {
-        let triangles = s[3].as_u64().unwrap();
-        assert!(triangles > 0 && triangles <= 100, "{s}");
-    }
-    published_and_valid("root recovery v2", &on, work.path());
-}
-
-/// Root recovery v2's frontier children keep their ownership identity however the
-/// planner fits the root's document: with a stall at each coarse depth, the archive
-/// validates under the production limits and under limits small enough that the root's
-/// children leave its document (an implicit root's header would carry no identity).
-#[test]
-fn a_recovered_roots_frontier_keeps_its_identity_in_any_layout() {
-    use crate::{mesh_large::delivery, validate::ExpectedProfile};
-    let work = tempfile::tempdir().unwrap();
-    let source = grid(
-        (64, 64),
-        (0., 100.),
-        (0., 100.),
-        &|_, _| 0.,
-        [0.4, 0.5, 0.3, 1.],
-    );
-    let input = write_gltf(&work.path().join("src"), &[source]);
-    for depth in 1..=3 {
-        let run = Run {
-            leaf_triangles: 64,
-            cap: 100,
-            mutation: Mutation::KeepAt(depth, false, 0),
-            budget: Some(4 << 30),
-            ..s2_run()
-        };
-        let on = stage(&input, &work.path().join(format!("d{depth}")), &run).unwrap();
-        let root = rows(&on.join("proxies.jsonl"))
-            .into_iter()
-            .find(|r| r["depth"] == 0)
-            .unwrap();
-        assert_eq!(root["recovery"]["version"], 2, "depth {depth}: {root}");
-        for (name, limits) in [
-            ("production", delivery::plan::LIMITS),
-            (
-                "small",
-                delivery::plan::Limits {
-                    objects: 6,
-                    records: 24,
-                    levels: 3,
-                },
-            ),
-        ] {
-            let output = work.path().join(format!("d{depth}-{name}.3tz"));
-            let mut file = fs::File::create(&output).unwrap();
-            delivery::publish_with_limits(
-                &MeshTilesetRequest::new(&on, &output),
-                limits,
-                &mut file,
-                work.path(),
-            )
-            .unwrap();
-            drop(file);
-            inspect(ValidationRequest::new(&output).expect_profile(ExpectedProfile::Hlod))
-                .unwrap_or_else(|e| panic!("depth {depth} {name}: {e}"));
-        }
-    }
-}
-
-/// Root recovery v2's declaration bound: a root whose scaffold would exceed its bound (here
-/// 0) stays omitted, as without recovery, and the stage completes and validates.
-#[test]
-fn a_root_past_its_declaration_bound_stays_omitted() {
-    let work = tempfile::tempdir().unwrap();
-    let source = grid(
-        (64, 64),
-        (0., 100.),
-        (0., 100.),
-        &|_, _| 0.,
-        [0.4, 0.5, 0.3, 1.],
-    );
-    let input = write_gltf(&work.path().join("src"), &[source]);
-    let dir = stage(
-        &input,
-        &work.path().join("bound"),
-        &Run {
-            leaf_triangles: 64,
-            cap: 100,
-            mutation: Mutation::StallPastScaffoldBound(2),
-            budget: Some(4 << 30),
-            ..s2_run()
-        },
-    )
-    .unwrap();
-    let rows = rows(&dir.join("proxies.jsonl"));
-    assert!(
-        rows.iter().all(|r| r["depth"] != 0),
-        "the root stays omitted"
-    );
-    let manifest: Value =
-        serde_json::from_slice(&fs::read(dir.join("manifest.json")).unwrap()).unwrap();
-    assert_eq!(manifest["hlod"]["omittedByDepth"][0], 1, "{manifest}");
-    published_and_valid("declaration bound", &dir, work.path());
-}
-
-/// Root recovery v2 over folded sheets: N3's stand-ins admit folds (the layers collapse
-/// onto each other). No published tile below declares them, so a tile keeping them
-/// declares a fold stage of its own (at least 2) and the validator recounts them. A stall
-/// at each depth and cap: the root is recovered and the archive validates.
-#[test]
-fn stand_ins_over_folded_sheets_declare_the_folds_they_pass_up() {
-    let work = tempfile::tempdir().unwrap();
-    let input = write_gltf(
-        &work.path().join("src"),
-        &[folded_sheet(48, 5, 0.02, 0.001, 7)],
-    );
-    let mut folded = 0;
-    for (depth, cap) in [(1, 300), (2, 300), (3, 300), (1, 1200), (2, 1200)] {
-        let dir = stage(
-            &input,
-            &work.path().join(format!("d{depth}-{cap}")),
-            &Run {
-                cap,
-                mutation: Mutation::KeepAt(depth, false, 0),
-                ..Run::default()
-            },
-        )
-        .unwrap();
-        let resources: Value =
-            serde_json::from_slice(&fs::read(dir.join("resources.json")).unwrap()).unwrap();
-        let stand_ins = resources["hlod"]["diagnostics"]["recovery_v2_stand_ins"].clone();
-        folded += stand_ins
-            .as_array()
-            .unwrap()
-            .iter()
-            .filter(|s| s[4].as_u64().unwrap() > 0)
-            .count();
-        let root = rows(&dir.join("proxies.jsonl"))
-            .into_iter()
-            .find(|r| r["depth"] == 0)
-            .unwrap_or_else(|| panic!("depth {depth} cap {cap}: no root, {stand_ins}"));
-        assert_eq!(root["recovery"]["version"], 2, "{root}");
-        published_and_valid(
-            &format!("folded stand-ins d{depth}-{cap}"),
-            &dir,
-            work.path(),
-        );
-    }
-    assert!(
-        folded > 0,
-        "the fixture must pass folds up through a stand-in"
-    );
-}
-
-/// A tile over a fold-carrying stand-in declares its folds at stage 2 or above (no
-/// published tile below declares them); without stand-in folds, or holding none, its
-/// built stage stands.
-#[test]
-fn folds_from_a_stand_in_are_declared_as_admitted_here() {
-    use super::declared_stage;
-    assert_eq!(declared_stage(0, true, 5), 2);
-    assert_eq!(declared_stage(1, true, 5), 2);
-    assert_eq!(declared_stage(3, true, 5), 3);
-    assert_eq!(declared_stage(0, true, 0), 0);
-    assert_eq!(declared_stage(0, false, 5), 0);
-    assert_eq!(declared_stage(1, false, 5), 1);
 }
 
 /// The JSON chunk of a GLB.
@@ -7913,7 +7622,7 @@ fn ideal_mode_falls_back_to_quick_above_failed_cells() {
         )
         .unwrap_or_else(|f| panic!("{}", f.error))
     };
-    let omitting = run("omitting", Mutation::NoReliefNoRecovery);
+    let omitting = run("omitting", Mutation::NoReliefNoFallback);
     let fallback = run("fallback", Mutation::NoRelief);
     let manifest = |dir: &Path| -> Value {
         serde_json::from_slice(&fs::read(dir.join("manifest.json")).unwrap()).unwrap()
@@ -7931,6 +7640,20 @@ fn ideal_mode_falls_back_to_quick_above_failed_cells() {
         .map(|r| (r["first"].as_u64().unwrap(), r["depth"].as_u64().unwrap()))
         .collect();
     assert!(r1.iter().any(|r| r["quick"]["reason"] == "fallback"));
+    // A quick tile is no last-resort build: no retry record names it.
+    let records = m1["hlod"]["lastResortRecords"]
+        .as_array()
+        .cloned()
+        .unwrap_or_default();
+    for r in r1.iter().filter(|r| !r["quick"].is_null()) {
+        assert!(
+            !records
+                .iter()
+                .any(|x| x["first"] == r["first"] && x["depth"] == r["depth"]),
+            "{}",
+            r["uri"]
+        );
+    }
     assert!(r1
         .iter()
         .all(|r| r["quick"].is_null() || r["quick"]["reason"] != "mode"));

@@ -88,22 +88,13 @@ pub(crate) enum Mutation {
     /// `Develop` and `NoRelief` together: develop's strategies on D11's ladder alone.
     #[cfg(test)]
     DevelopNoRelief,
-    /// `NoRelief` without root recovery: an omission reaches the root (the omission
-    /// controls; root recovery v2 has its own).
+    /// `NoRelief` without ideal mode's quick fallback: an omission reaches the root (the
+    /// omission controls).
     #[cfg(test)]
-    NoReliefNoRecovery,
+    NoReliefNoFallback,
     /// Publish relieved tiles without their relief floor on G.
     #[cfg(test)]
     UnflooredRelief,
-    /// Failure-injection controls for bounded frontier lifetime and root publication.
-    #[cfg(test)]
-    OmitRecoveryInput,
-    #[cfg(test)]
-    OmitRecoveryInputSpill,
-    #[cfg(test)]
-    OmitRecoveryInputNoRecovery,
-    #[cfg(test)]
-    RefuseRecoveryRoot,
     /// Cap coarse pages at a 64-texel edge, so a small dense fixture has page-capped,
     /// refinable coarse tiles (D5 amendment A3).
     #[cfg(test)]
@@ -128,10 +119,6 @@ pub(crate) enum Mutation {
     /// it builds only by keeping them (`hlod::Kept`), when the flag lets it keep them.
     #[cfg(test)]
     KeepAt(u32, bool, u64),
-    /// `KeepAt(depth, false, 0)` with root recovery's scaffold bound at 0: the recovered
-    /// root's declaration exceeds it, so the root stays omitted (and the stage completes).
-    #[cfg(test)]
-    StallPastScaffoldBound(u32),
 }
 
 impl Mutation {
@@ -143,60 +130,28 @@ impl Mutation {
             _ => 6 * cap,
         }
     }
-    /// Root recovery v2: every omitted cell passes up a contract-free stand-in, and the
-    /// root builds over them, delivered over the whole frontier.
-    pub(crate) fn recovery_v2(self) -> bool {
-        self.recovery()
-    }
 
-    /// The most omitted cells a recovered root's scaffold may name (`recovery::OMITTED`).
-    pub(crate) fn scaffold_bound(self) -> usize {
-        #[cfg(test)]
-        if matches!(self, Self::StallPastScaffoldBound(_)) {
-            return 0;
-        }
-        super::recovery::OMITTED
-    }
-
-    /// The cell a test stalls, as (depth, source rank): `KeepAt` and
-    /// `StallPastScaffoldBound`.
+    /// The cell a test stalls, as (depth, source rank): `KeepAt`.
     #[cfg(test)]
     pub(crate) fn stalled_at(self) -> Option<(u32, u64)> {
         match self {
             Self::KeepAt(d, _, rank) => Some((d, rank)),
-            Self::StallPastScaffoldBound(d) => Some((d, 0)),
             _ => None,
         }
     }
 
     /// Ideal mode builds a failed cell quick (production; tests of omission itself turn it
-    /// off, as they turned root recovery off).
+    /// off).
     pub(crate) fn fallback(self) -> bool {
-        self.recovery()
-    }
-    pub(crate) fn recovery(self) -> bool {
         #[cfg(test)]
-        if matches!(
-            self,
-            Self::OmitRecoveryInputNoRecovery | Self::NoReliefNoRecovery
-        ) {
+        if self == Self::NoReliefNoFallback {
             return false;
         }
         self.last_resorts()
     }
     #[cfg(test)]
     pub(crate) fn force_spill(self) -> bool {
-        matches!(self, Self::ForceSpill | Self::OmitRecoveryInputSpill)
-    }
-    #[cfg(test)]
-    pub(crate) fn omit_recovery_input(self) -> bool {
-        matches!(
-            self,
-            Self::OmitRecoveryInput
-                | Self::OmitRecoveryInputSpill
-                | Self::OmitRecoveryInputNoRecovery
-                | Self::RefuseRecoveryRoot
-        )
+        self == Self::ForceSpill
     }
     pub(crate) fn root_competition(self) -> bool {
         #[cfg(test)]
@@ -227,10 +182,7 @@ impl Mutation {
     /// remove (D, `hlod::Kept`). Only with P1.
     pub(crate) fn keep_stuck(self) -> bool {
         #[cfg(test)]
-        if matches!(
-            self,
-            Self::NoKeep | Self::KeepAt(_, false, _) | Self::StallPastScaffoldBound(_)
-        ) {
+        if matches!(self, Self::NoKeep | Self::KeepAt(_, false, _)) {
             return false;
         }
         self.p1() == super::geometry::p1::Run::On
@@ -273,7 +225,7 @@ impl Mutation {
             self,
             Self::NoRelief
                 | Self::DevelopNoRelief
-                | Self::NoReliefNoRecovery
+                | Self::NoReliefNoFallback
                 | Self::MiscountFolds
                 | Self::UndeclaredFolds
         ) {
@@ -525,7 +477,6 @@ fn snorm8(v: f32) -> u8 {
 pub(crate) struct Declarations {
     pub dropped: u64,
     pub last_resort: Option<(u8, u64)>,
-    pub recovery: bool,
     /// A quick coarse tile (`--coarseMode quick`): its surface triangle count (skirt
     /// faces follow) and declared skirt length.
     pub quick: Option<(u32, f64)>,
@@ -819,9 +770,6 @@ pub(crate) fn encode(
             "lastResort".into(),
             json!({"stage": stage, "foldFaces": folds}),
         );
-    }
-    if declarations.recovery {
-        declared.insert("descendantRecovery".into(), json!(1));
     }
     // Quick coarse tile: faces [0, surfaceTriangles) are its surface, the rest its skirt,
     // whose bottom corners lie within skirtLength (at most 2 G) of the surface's border.

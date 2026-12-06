@@ -36,7 +36,7 @@ pub(crate) fn bound(
     height: u32,
     allocation: u64,
 ) -> Option<u64> {
-    let limit = (limit(height) as u64 + 1) * super::super::recovery::INPUTS as u64;
+    let limit = (limit(height) as u64 + 1) * super::super::INPUTS as u64;
     let all = source_triangles.checked_add(nodes.checked_mul(cap)?)?;
     let triangles = all.min(limit.checked_mul(leaf_cap.max(cap))?);
     triangles

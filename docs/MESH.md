@@ -130,8 +130,8 @@ real contracts and estimates whether each cell's own build fails:
 - **The estimate.** Every other cell is scored by
   `load = (merged contract points + open-boundary estimate) / cap`.
   - The merged contract points are the distinct border points of the tiles the
-    build merges: its children's or, for a root rebuilt from a frontier, the
-    frontier tiles'. They come from the same contracts the bake builds with.
+    build merges: its children's or, over an omitted child, the tiles that child
+    holds below it. They come from the same contracts the bake builds with.
   - The open-boundary estimate counts the source's open edges on loops that
     cross the cell's border (the boundaries the last resort must keep), at the
     resolution of the merged capped tiles.
@@ -141,10 +141,13 @@ real contracts and estimates whether each cell's own build fails:
   - Risk is `high` from a load of 1 (counted as a predicted omission),
     `elevated` from 0.5, otherwise `low`. The thresholds were fixed before
     measuring, not fitted.
-- **Propagation.** Omission propagates as in the bake: every ancestor of an
-  omitted cell is omitted, except that the root is rebuilt when its children's
-  frontier is complete and holds at most eight capped tiles
-  (`root: "recovered"`). Pass-through cells share their child's outcome.
+- **Propagation.** Omission propagates as in a bake without the quick
+  fallback: every ancestor of an omitted cell is omitted (`root: "omitted"`).
+  Pass-through cells share their child's outcome.
+- **Fallback.** In `ideal` mode the bake builds those cells quick instead: each
+  predicted source is a predicted [fallback to quick](#coarse-levels-hlod), and
+  every predicted descendant omission above it a quick tile. The counts are the
+  same.
 
 **Measured quality.** Four bakes with known omissions were compared cell by
 cell: two crops of private photogrammetry models and two synthetic surfaces.
@@ -625,7 +628,19 @@ tile built from its children, unless the cell is
 how coarse tiles are built; leaves are byte for byte the same either way.
 
 - **`ideal`** (the default): exact shared borders between coarse tiles, as
-  described in the sections below. A cell it cannot build is omitted.
+  described in the sections below. A cell it cannot build that way falls back
+  to a [quick tile](#quick-coarse-tiles), and so does every cell above it:
+  - **Region.** The quick tiles form an upward-closed region. An ideal build
+    never stands over a quick child's border; an ideal tile next to a quick one
+    keeps its exact border, and the quick tile's skirt covers the gap.
+  - **Omission.** Nothing is omitted unless even the quick build cannot fit the
+    cap.
+  - **Declaration.** An archive with a fallback declares
+    `asset.extras.rustyTiles.coarseMode = "ideal"` in `tileset.json`. An archive
+    whose ideal builds all succeed declares nothing and is unchanged.
+  - **Diagnostics.** The run report's `quick` facts count the fallbacks by depth
+    (`fallbacksByDepth`) and the quick tiles by reason (`reasons`: `mode`,
+    `child` or `fallback`).
 - **`quick`**: each cell's children reduced to the cap with no shared-border
   contract, skirted where they meet their neighbours
   ([quick coarse tiles](#quick-coarse-tiles)).
@@ -706,8 +721,7 @@ leaves.
   (10M photogrammetry site).
 - **Omission.** A quick cell is omitted only if even vertex clustering cannot
   bring it under the cap, which no measured input has done. Its ancestors are
-  then omitted too: quick mode has no root recovery, since a recovered root is
-  an ideal build and cannot stand over quick children.
+  then omitted too, in either mode.
 - **What it costs.** On the public measurements so far, quick omits no cell
   where ideal omitted some, builds coarse levels several times faster, and adds
   a few percent of archive bytes (skirts and canonical positions). Same-depth
@@ -763,18 +777,21 @@ leaves.
   finish its own second pass: P1 skipped the cell (its workspace estimate
   exceeds the job's charge), spent its work budget, or stopped at a first-pass
   proposal that assessment refused.
-- **Residual omission.** A coarse tile is omitted only if the shared border
+- **Fallback to quick.** A cell's ideal build fails only if the shared border
   geometry it must keep exceeds the 8,192-triangle cap on its own, or if the
   last resort cannot keep the open boundaries that touch its border. The run
-  does not fail. Omission propagates upward: every ancestor up to the root is
-  omitted too, because a parent cannot be built with a hole where the omitted
-  tile was. An omitted cell holds no content; the coarse tiles and leaves below
-  it are published instead. It takes the empty-parent error (at least 16 times
-  its box diagonal), so it refines whenever it is visible. No content-bearing
-  tile sits above a content-less one; delivery and `validate` refuse a coarse
-  tile above an omitted cell. Omission costs extra client requests near the
-  omitted region (about 8 times the depth in content-less cells, plus the
-  children's tiles).
+  does not fail: the cell and every cell above it publish
+  [quick tiles](#quick-coarse-tiles) instead.
+- **Residual omission.** A coarse tile is omitted only if even its quick build
+  cannot fit the cap. Omission propagates upward: every ancestor up to the root
+  is omitted too, because a parent cannot be built with a hole where the
+  omitted tile was. An omitted cell holds no content; the coarse tiles and
+  leaves below it are published instead. It takes the empty-parent error (at
+  least 16 times its box diagonal), so it refines whenever it is visible. No
+  content-bearing tile sits above a content-less one; delivery and `validate`
+  refuse a coarse tile above an omitted cell. Omission costs extra client
+  requests near the omitted region (about 8 times the depth in content-less
+  cells, plus the children's tiles).
 - **Omission is not a resource refusal.** A budget, scratch or disk shortfall is
   still `resource_limit`, and an unreadable or unsupported source is still
   refused.

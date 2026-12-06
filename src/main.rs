@@ -204,8 +204,9 @@ struct TilerArgs {
     #[arg(long, default_value = "balanced")]
     profile: TilerProfile,
     /// How coarse (HLOD) tiles are built: ideal keeps exact shared borders between coarse
-    /// tiles and can omit cells it cannot build; quick reduces each cell's children to the
-    /// triangle cap and hangs skirts on its shared borders. Leaves are the same either way
+    /// tiles and builds a cell it cannot build that way, and every cell above it, quick;
+    /// quick reduces each cell's children to the triangle cap and hangs skirts on its
+    /// shared borders. Leaves are the same either way
     #[arg(
         long = "coarseMode",
         visible_alias = "coarse-mode",

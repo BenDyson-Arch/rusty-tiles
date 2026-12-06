@@ -418,7 +418,7 @@ With a number `t`, every content tile T whose mean base-colour texel spacing `s(
 
 ### Descendant recovery
 
-A declared recovery root lets a coarse tile stand in for omitted descendants. It uses an explicit REPLACE ownership root. Its GLB sets `asset.extras.rustyTiles.descendantRecovery: 1`, and the root tile's `extras.recovery` holds exactly `version`, `root`, `encodedDepth`, `frontier` and `omitted`.
+A declared recovery root lets a coarse tile stand in for omitted descendants. It uses an explicit REPLACE ownership root. Current producers no longer write it (ideal mode falls back to quick tiles instead); the checks remain for 0.4.x archives that carry it. Its GLB sets `asset.extras.rustyTiles.descendantRecovery: 1`, and the root tile's `extras.recovery` holds exactly `version`, `root`, `encodedDepth`, `frontier` and `omitted`.
 
 - `version` is 1 or 2. Ownership keys hold `first`, `end`, `depth`, `leafBegin` and `leafEnd`. Each frontier entry holds a `key` and its decoded `triangles` count.
 - Version 1 rebuilds the root from its frontier: one to eight capped inputs and at most 65,536 input triangles. Version 2 builds the root from unpublished stand-ins of the omitted cells and delivers it over one to 384 capped frontier tiles, with no total input bound; the tileset root may then have more children than the subdivision scheme's branches. Both allow one to 256 skipped ownership cells.

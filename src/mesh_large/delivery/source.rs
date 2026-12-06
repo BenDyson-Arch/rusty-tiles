@@ -199,7 +199,6 @@ pub(crate) struct ProxyRow {
     /// sampling schedule.
     pub sampling: (u64, u64, crate::mesh_large::hlod::error::Schedule),
     pub encoded_depth: u32,
-    pub recovery: Option<crate::mesh_large::hlod::recovery::Recovery>,
 }
 
 #[derive(Deserialize)]
@@ -225,8 +224,6 @@ struct ProxyWire {
     measurement: Option<crate::mesh_large::hlod::error::Summary>,
     #[serde(default)]
     children_error: Option<f64>,
-    #[serde(default)]
-    recovery: Option<crate::mesh_large::hlod::recovery::Recovery>,
 }
 
 impl ProxyRow {
@@ -297,7 +294,6 @@ impl ProxyRow {
             geometric_error: w.geometric_error,
             primitives: w.primitives,
             encoded_depth,
-            recovery: w.recovery,
             sampling: (
                 summary.area_samples_per_direction,
                 summary.depth_source_triangles,
@@ -572,7 +568,6 @@ pub(crate) struct LeafDirectory {
     pub totals: LeafTotals,
     /// HLOD coarse tiles are present (`proxyManifest`, with the stage's `hlod` record).
     pub proxies: bool,
-    pub recovery: Option<crate::mesh_large::hlod::recovery::Recovery>,
     /// The texture term coarse G was published under (D5 amendment A3), declared in
     /// `tileset.json` so validators recompute it.
     pub texture_rule: Option<crate::mesh_large::hlod::texture_error::Rule>,
@@ -653,13 +648,6 @@ impl LeafDirectory {
             root: root.to_owned(),
             totals,
             proxies,
-            recovery: manifest["hlod"]
-                .get("recovery")
-                .map(|r| {
-                    serde_json::from_value(r.clone())
-                        .map_err(|e| input(format!("invalid recovery: {e}")))
-                })
-                .transpose()?,
             coarse_mode: match manifest["hlod"].get("coarseMode") {
                 None => None,
                 Some(v) if proxies && v == "quick" => Some("quick"),
