@@ -17,8 +17,8 @@ const SCAN_UNITS: usize = 8;
 const CENSUS_UNITS: usize = 128;
 const LOOKUP_UNITS: usize = 1024;
 const PAIR_UNITS: usize = 16;
-/// Root recovery v2: the most frontier tiles a recovered root delivers (the producer's
-/// `hlod::recovery::FRONTIER`).
+/// Root recovery v2: the most frontier tiles a recovered root delivers, 384, the bound
+/// 0.4.x producers built v2 roots under.
 const FRONTIER_V2: usize = 384;
 
 #[cfg(all(test, unix))]
