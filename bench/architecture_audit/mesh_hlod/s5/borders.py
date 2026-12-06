@@ -922,23 +922,35 @@ class Audit:
                 omitted.append(r)
         used = set()
         self.records = {}
-        # A quick tile (quick.py) has no border contract: no record is required or read, and
-        # a record naming its payload is passed over.
+        # A quick tile (quick.py) has no border contract: no record is required, and its
+        # contract is never read. When one names its (single) payload it is bound to the tile
+        # as an ideal tile's is and gives only the tile's logical depth (`depths`), which
+        # proves how deep the leaves under a quick region are beside ideal tiles.
+        self.depth_records = {}
         quick = {hashlib.sha256(self.archive.read(u)).hexdigest() for t in self.tiles if 'quick' in t
                  for u in t['contents']}
-        for t in self.tiles:
-            if not t['children'] or not t['contents'] or 'quick' in t:
-                continue
-            require(len(t['contents']) == 1, 'oracleDomain', f'tile {t["id"]}: D11 audit needs one coarse payload')
-            sha = hashlib.sha256(self.archive.read(t['contents'][0])).hexdigest()
-            r = by_sha.get(sha)
-            require(r is not None, 'borderAudit', f'tile {t["id"]}: no audit record for its payload')
+
+        def bind(t, r):
             row = r['tile']
             require((row['leafBegin'], row['leafEnd']) == (t['lo'], t['hi']), 'borderAudit',
                     f'tile {t["id"]}: audit leaf interval {row["leafBegin"]}..{row["leafEnd"]} != {t["lo"]}..{t["hi"]}')
             require(row['geometricError'] == t['g'], 'borderAudit',
                     f'tile {t["id"]}: audit G {row["geometricError"]} != published {t["g"]}')
             require(row['depth'] == r['contract']['depth'], 'borderAudit', f'tile {t["id"]}: contract depth')
+        for t in self.tiles:
+            if not t['children'] or not t['contents']:
+                continue
+            if 'quick' in t:
+                r = by_sha.get(hashlib.sha256(self.archive.read(t['contents'][0])).hexdigest())
+                if len(t['contents']) == 1 and r is not None:
+                    bind(t, r)
+                    self.depth_records[int(t['id'])] = r
+                continue
+            require(len(t['contents']) == 1, 'oracleDomain', f'tile {t["id"]}: D11 audit needs one coarse payload')
+            sha = hashlib.sha256(self.archive.read(t['contents'][0])).hexdigest()
+            r = by_sha.get(sha)
+            require(r is not None, 'borderAudit', f'tile {t["id"]}: no audit record for its payload')
+            bind(t, r)
             self.records[int(t['id'])] = r
             used.add(sha)
         require(used == set(by_sha) - quick, 'borderAudit',
@@ -1085,7 +1097,7 @@ class Audit:
         return p
 
     def depths(self, omitted):
-        """Logical depth labels (coarse and omitted records), validated against every
+        """Logical depth labels (coarse records, quick tiles' records and omitted records), validated against every
         relation the delivered tree proves before any is used: cell siblings share
         one depth, and a labelled cell is strictly deeper than its labelled cell
         ancestors (a repeated chain payload excepted). Returns exact depths (labels,
@@ -1096,8 +1108,9 @@ class Audit:
         labels, source = {}, {}
         for t in tiles:
             tid = int(t['id'])
-            if tid in self.records:
-                labels[tid], source[tid] = self.records[tid]['contract']['depth'], id(self.records[tid])
+            record = self.records.get(tid) or self.depth_records.get(tid)
+            if record is not None:
+                labels[tid], source[tid] = record['contract']['depth'], id(record)
         # Omitted cells with one leaf interval form a chain: shallower cells first.
         claimed = collections.defaultdict(list)
         for r in omitted:

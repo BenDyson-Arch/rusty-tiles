@@ -82,6 +82,12 @@ census and timings), an all-quick `"ideal"` archive, and refusals: an ideal pare
 quick sibling, `"ideal"` with no quick tile, the undeclared and `"mixed"` modes, recovery on
 an ideal tile, and the ideal tile beside the quick sibling with a dropped or moved border
 vertex (its own exact-seam families).
+With the S1b sidecar, a quick tile's audit record (when the producer writes one for its single
+payload) is bound to the tile like an ideal tile's (leaf interval, G, depth) and read for its
+logical depth only (`borders.Audit.depths`), never its contract: without it, leaves under a
+quick region had no proven depth, so an ideal neighbour contracting a vertex they share was
+refused `terminalBorderLock` where native, which locks by tree position, admits it. Seen on a
+small fallback terrain bake (2026-12-06); no digested control covers it yet.
 
 D11 border relief (A1, 2026-10-30): `relief.py` re-derives every declared relief step
 from source incidence alone, in IEEE double like the producer:
