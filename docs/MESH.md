@@ -677,6 +677,15 @@ leaves.
   lands on a surface vertex or finds no room under the cap, and `validate`
   counts such edges (`quickUncoveredBorderEdges`). Skirts are not measured,
   certified or passed to the parent.
+- **Surface before full skirt coverage.** The 75 % floor is the chosen
+  trade-off: a tile keeps its surface detail rather than skirting every border
+  edge. On the 10M-triangle city, whose cells have long building-cut borders,
+  nearly a fifth of the shared border edges (192,000) stay bare, and G at
+  depths 0–4 is 116, 65, 31, 9.3 and 0.64 m (ideal: 227, 197, 113, 36 and
+  25 m); leaving room for every edge would raise d3 to 51 m. On the #344 rock,
+  a 10M-triangle photogrammetry site and the synthetic terrains, at most 200
+  edges per archive stay bare, and 20,491 (0.09 %) on a 648M-triangle scanned
+  terrain. `validate` reports the count (`quickUncoveredBorderEdges`).
 - **Declaration.** The archive's `tileset.json` declares
   `asset.extras.rustyTiles.coarseMode = "quick"`, and each quick payload declares
   `asset.extras.rustyTiles.coarse = {"mode": "quick", "surfaceTriangles": n,

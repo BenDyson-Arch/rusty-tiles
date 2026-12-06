@@ -2490,7 +2490,9 @@ fn free_contract(job: &Job<'_, '_>, key: TileKey) -> Result<borders::Contract, J
 }
 
 /// The least a quick surface keeps, in quarters of the cap, when it is reduced again to
-/// leave its skirt room: past it the skirt hangs from part of the border.
+/// leave its skirt room: past it the skirt hangs from part of the border. The chosen
+/// trade-off (surface detail over full coverage): on the 10M city a quarter-cap floor
+/// skirts every edge but raises d3's G from 9.3 to 51 m.
 const QUICK_SURFACE_FLOOR: usize = 3;
 
 /// A quick cell's build, measured, with its facts.
