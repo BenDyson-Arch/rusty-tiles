@@ -832,7 +832,7 @@ pub(crate) fn write_prepared(
                 leaves
                     .texture_rule
                     .map(|r| serde_json::to_value(r).expect("texture rule serializes")),
-                leaves.quick,
+                leaves.coarse_mode,
             )
             .map_err(|e| state(e.to_string()))?;
     }

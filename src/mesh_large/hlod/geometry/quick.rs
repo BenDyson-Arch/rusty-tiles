@@ -582,6 +582,7 @@ fn assemble(
         surface_error: 0.,
         decoded_override: Vec::new(),
         texture: Default::default(),
+        quick: true,
         lease: None,
     };
     for t in output {
@@ -663,6 +664,7 @@ mod tests {
             surface_error: 0.,
             decoded_override: Vec::new(),
             texture: Default::default(),
+            quick: false,
             lease: None,
         }
     }

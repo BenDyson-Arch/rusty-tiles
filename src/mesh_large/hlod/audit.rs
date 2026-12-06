@@ -378,6 +378,7 @@ mod tests {
                 surface_error: 0.,
                 decoded_override: Vec::new(),
                 texture: Default::default(),
+                quick: false,
                 lease: None,
             },
             locked: vec![false; 3],

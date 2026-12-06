@@ -169,6 +169,11 @@ impl Mutation {
         }
     }
 
+    /// Ideal mode builds a failed cell quick (production; tests of omission itself turn it
+    /// off, as they turned root recovery off).
+    pub(crate) fn fallback(self) -> bool {
+        self.recovery()
+    }
     pub(crate) fn recovery(self) -> bool {
         #[cfg(test)]
         if matches!(

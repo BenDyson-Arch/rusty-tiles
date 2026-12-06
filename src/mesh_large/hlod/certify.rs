@@ -725,6 +725,7 @@ mod tests {
             surface_error: err,
             published_error: 10.,
             texture: Default::default(),
+            quick: false,
             lease: None,
         };
         let children = [

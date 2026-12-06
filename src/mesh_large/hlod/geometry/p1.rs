@@ -355,6 +355,7 @@ pub(super) fn attempt(
             surface_error: 0.,
             decoded_override: Vec::new(),
             texture: Default::default(),
+            quick: false,
             lease: None,
         };
         let mut locked = Vec::new();

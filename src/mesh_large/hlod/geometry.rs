@@ -2625,6 +2625,7 @@ fn attempt_mode(
         surface_error: 0.,
         decoded_override: Vec::new(),
         texture: Default::default(),
+        quick: false,
         lease: None,
     };
     let mut out_locked = Vec::new();
@@ -3034,6 +3035,7 @@ mod tests {
             surface_error: 0.,
             decoded_override: Vec::new(),
             texture: Default::default(),
+            quick: false,
             lease: None,
         };
         let calls = std::cell::Cell::new(0);

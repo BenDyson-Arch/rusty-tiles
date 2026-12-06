@@ -268,11 +268,6 @@ pub enum CoarseMode {
     /// measured and certified as for ideal tiles.
     Quick,
 }
-impl CoarseMode {
-    pub(crate) fn is_ideal(&self) -> bool {
-        *self == Self::Ideal
-    }
-}
 impl std::str::FromStr for CoarseMode {
     type Err = JobError;
     fn from_str(value: &str) -> Result<Self, Self::Err> {
@@ -742,11 +737,12 @@ pub(crate) struct HlodReport {
     pub error_policy: &'static str,
     pub appearance: &'static str,
     pub triangle_cap: u64,
-    /// `quick` when every coarse tile is quick (`--coarseMode quick`); absent in ideal
-    /// mode. Delivery declares it in `tileset.json` (`rustyTiles.coarseMode`), which binds
-    /// the payloads' quick declarations.
-    #[serde(skip_serializing_if = "CoarseMode::is_ideal")]
-    pub coarse_mode: CoarseMode,
+    /// `quick` when every coarse tile is quick (`--coarseMode quick`), `ideal` when ideal
+    /// mode published quick tiles (fallbacks and the cells above them), absent otherwise.
+    /// Delivery declares it in `tileset.json` (`rustyTiles.coarseMode`), which binds the
+    /// payloads' quick declarations.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub coarse_mode: Option<&'static str>,
     pub tiles: u64,
     pub triangles: u64,
     pub max_triangles: u64,
@@ -901,6 +897,10 @@ pub(crate) struct QuickDiagnostics {
     pub tiles: u64,
     /// Tiles by reduction path (`geometry::quick::Path`).
     pub paths: BTreeMap<&'static str, u64>,
+    /// Tiles by why they are quick: `mode`, `child` (over a quick child) or `fallback`.
+    pub reasons: BTreeMap<&'static str, u64>,
+    /// Ideal mode's fallbacks (cells whose ideal build failed) at each depth.
+    pub fallbacks_by_depth: Vec<u64>,
     pub surface_triangles: u64,
     pub skirt_faces: u64,
     /// Quick tiles with no point shared outside their cell (the root), so no skirt.
@@ -927,6 +927,14 @@ impl QuickDiagnostics {
     fn add(&mut self, row: &HlodRow, q: &store::QuickRow) {
         self.tiles += 1;
         *self.paths.entry(q.path).or_default() += 1;
+        *self.reasons.entry(q.reason).or_default() += 1;
+        if q.reason == "fallback" {
+            let d = row.encoded_depth as usize;
+            if self.fallbacks_by_depth.len() <= d {
+                self.fallbacks_by_depth.resize(d + 1, 0);
+            }
+            self.fallbacks_by_depth[d] += 1;
+        }
         self.surface_triangles += u64::from(q.surface_triangles);
         self.skirt_faces += u64::from(q.skirt_faces);
         self.tiles_without_border += u64::from(q.border_points == 0);
@@ -1388,7 +1396,7 @@ pub(crate) fn produce(
         error_policy: certify::POLICY,
         appearance: APPEARANCE_POLICY,
         triangle_cap: settings.cap as u64,
-        coarse_mode: settings.coarse,
+        coarse_mode: None,
         omitted_by_depth: vec![0; captured.tree.stats.height as usize],
         borders_by_depth: (0..captured.tree.stats.height)
             .map(|depth| borders::DepthReceipt {
@@ -1680,6 +1688,10 @@ pub(crate) fn produce(
     diagnostics.last_resort_records = report.last_resort_records.clone();
     diagnostics.p1_records = report.p1_records.clone();
     diagnostics.quick = report.quick.clone();
+    report.coarse_mode = match settings.coarse {
+        CoarseMode::Quick => Some("quick"),
+        CoarseMode::Ideal => report.quick.as_ref().map(|_| "ideal"),
+    };
     diagnostics.kept_vertices = report.kept_vertices;
     diagnostics.rebuilt_cells = report.rebuilt_cells;
     diagnostics.keep_peak_waiting = report.keep_peak_waiting;
@@ -1818,6 +1830,7 @@ fn read_leaf(
         surface_error: error,
         decoded_override: Vec::new(),
         texture,
+        quick: false,
         lease: None,
     };
     let mut reps = Vec::with_capacity(count);
@@ -2661,7 +2674,17 @@ fn build_tile(
 ) -> Done {
     let (captured, settings, check) = (job.input.captured, &job.input.settings, job.check);
     // `--coarseMode quick` builds every coarse cell quick (it has no root recovery).
-    let quick = settings.coarse == CoarseMode::Quick;
+    // Why the cell builds quick, if it does: quick mode builds every coarse cell quick; in
+    // ideal mode a cell over a quick child does (an ideal build cannot stand over a quick
+    // border), and a cell whose ideal build fails falls back to quick (below).
+    let mut quick_reason = if settings.coarse == CoarseMode::Quick {
+        Some("mode")
+    } else if children.iter().any(|c| c.quick) {
+        Some("child")
+    } else {
+        None
+    };
+    let mut quick = quick_reason.is_some();
     // The splits a build reads (its own chords' among them), compared at settle.
     let mut kept = Kept {
         local: overlay.clone(),
@@ -3041,6 +3064,21 @@ fn build_tile(
     if closed.recover && settings.mutation == Mutation::RefuseRecoveryRoot {
         outcome.built = None;
     }
+    // Ideal mode: a cell whose ideal build published nothing builds quick instead.
+    if outcome.built.is_none()
+        && !quick
+        && !closed.recover
+        && !closed.stand_in_only
+        && settings.mutation.fallback()
+    {
+        if let Some(q) = quick_build(job, closed, &children, &mut query, &mut nearest)? {
+            outcome.built = Some(q.built);
+            prepared = Some(q.prepared);
+            contract = Some(q.contract);
+            quick_built = Some(q.facts);
+            (quick, quick_reason) = (true, Some("fallback"));
+        }
+    }
     let Some(mut built) = outcome.built else {
         // Construction failed: retain only a complete bounded descendant frontier.
         let construction_topology = audit
@@ -3365,6 +3403,7 @@ fn build_tile(
         topology_attempts,
         published_topology_attempt,
         quick: quick_built.as_ref().map(|q| store::QuickRow {
+            reason: quick_reason.unwrap_or("mode"),
             path: q.facts.path.name(),
             components: q.facts.components,
             zero_area_components: q.facts.zero_area_components,

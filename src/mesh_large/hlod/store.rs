@@ -80,6 +80,9 @@ pub(crate) struct TileGeometry {
     pub decoded_override: Vec<[f32; 3]>,
     /// Texture-term sums of the published payload.
     pub texture: super::texture_error::Sums,
+    /// A quick coarse tile (`--coarseMode quick`, or ideal mode's fallback): its parent
+    /// builds quick too, since an ideal build cannot stand over a quick border.
+    pub quick: bool,
     /// Admission of this resident record against the stage ledger.
     pub lease: Option<Lease>,
 }
@@ -201,6 +204,9 @@ pub(crate) struct TileError {
 #[derive(Clone, Copy, Debug, Default, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct QuickRow {
+    /// Why the tile is quick: `mode` (quick mode), `child` (over a quick child) or
+    /// `fallback` (its ideal build failed).
+    pub reason: &'static str,
     pub path: &'static str,
     pub components: u64,
     pub zero_area_components: u64,

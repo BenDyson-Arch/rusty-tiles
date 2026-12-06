@@ -97,14 +97,16 @@ impl Spilled {
         let extra = read(32)?;
         let word = |i: usize| f64::from_le_bytes(extra[i * 8..i * 8 + 8].try_into().unwrap());
         let surface_error = word(3);
-        let override_flag = read(1)?[0];
+        // Flags: bit 0, decoded override coordinates follow; bit 1, a quick tile.
+        let flags = read(1)?[0];
+        let override_flag = flags & 1;
         let sizes: [usize; 4] = std::array::from_fn(|i| {
             u32::from_le_bytes(header[i * 4..i * 4 + 4].try_into().unwrap()) as usize
         });
         let [vertices, triangles, primitives, interfaces] = sizes;
         let overrides = if override_flag == 1 { vertices } else { 0 };
         if triangles as u64 != self.triangles
-            || override_flag > 1
+            || flags > 3
             || !surface_error.is_finite()
             || surface_error < 0.
             || vertices > 3 * triangles
@@ -129,6 +131,7 @@ impl Spilled {
                 area: word(1),
                 texels: word(2),
             },
+            quick: flags & 2 != 0,
             lease: None,
         };
         let point = |bytes: &[u8]| {
@@ -240,7 +243,8 @@ impl<'l, 's> Manager<'l, 's> {
         ] {
             writer.append(&v.to_le_bytes())?;
         }
-        writer.append(&[u8::from(!tile.decoded_override.is_empty())])?;
+        writer
+            .append(&[u8::from(!tile.decoded_override.is_empty()) | u8::from(tile.quick) << 1])?;
         for (p, ell) in tile.positions.iter().zip(&tile.ells) {
             writer.append(&[*ell])?;
             for c in p {
@@ -360,6 +364,7 @@ mod tests {
                 area: 2.,
                 texels: 3.,
             },
+            quick: true,
             lease: None,
         };
         let disk = manager.spill(tile).unwrap();
@@ -374,6 +379,7 @@ mod tests {
         assert_eq!(loaded.surface_error, 0.375);
         assert_eq!(loaded.delivered_positions(), [[0.25, 1., 0.]; 3]);
         assert_eq!((loaded.texture.area, loaded.texture.texels), (2., 3.));
+        assert!(loaded.quick);
         assert_eq!(manager.stats.tiles, 1);
         assert!(manager.stats.peak_bytes > 0);
         drop(disk);

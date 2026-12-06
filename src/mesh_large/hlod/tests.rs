@@ -1808,6 +1808,7 @@ fn parent_jobs_allocate_within_their_charge() {
             surface_error: 0.,
             decoded_override: Vec::new(),
             texture: Default::default(),
+            quick: false,
             lease: None,
         };
         let at = |x: f32, z: f32, y: f32| {
@@ -2006,6 +2007,7 @@ fn border_midpoint_keeps_its_canonical_decode_regression() {
         surface_error: 0.,
         decoded_override: Vec::new(),
         texture: Default::default(),
+        quick: false,
         lease: None,
     };
     let locked = [true, true, false, false];
@@ -2085,6 +2087,7 @@ fn coarse_weld_keeps_uv_and_normal_seams() {
         surface_error: 0.,
         decoded_override: Vec::new(),
         texture: Default::default(),
+        quick: false,
         lease: None,
     };
     let mut appearance = plain_appearance(&tile);
@@ -2629,6 +2632,7 @@ fn adversarial_held_tile_fits_its_admitted_charge() {
         surface_error: 0.,
         decoded_override: Vec::new(),
         texture: Default::default(),
+        quick: false,
         lease: None,
     };
     for t in 0..n {
@@ -5392,6 +5396,7 @@ fn ordinary_drops_under_pressure_go_smallest_first() {
         surface_error: 0.,
         decoded_override: Vec::new(),
         texture: Default::default(),
+        quick: false,
         lease: None,
     };
     let contract = Contract {
@@ -5536,6 +5541,7 @@ fn a_drop_order_that_would_empty_the_tile_fails_the_attempt() {
         surface_error: 0.,
         decoded_override: Vec::new(),
         texture: Default::default(),
+        quick: false,
         lease: None,
     };
     let contract = Contract {
@@ -7885,4 +7891,80 @@ fn a_far_point_component_does_not_set_quick_g() {
         .fold(0., f64::max);
     assert!(worst < 20., "a coarse tile's G reaches the point: {worst}");
     published_and_valid("far point", &dir, work.path());
+}
+
+/// Ideal mode falls back to quick: where the ideal build omits cells (the sheet at cap 30
+/// on D11's ladder alone), those cells and every cell above them publish quick tiles; the
+/// rest stay ideal and byte-identical to the build without fallback, and nothing is
+/// omitted. The archive declares `coarseMode: "ideal"`; without a fallback nothing.
+#[test]
+fn ideal_mode_falls_back_to_quick_above_failed_cells() {
+    let work = tempfile::tempdir().unwrap();
+    let input = write_gltf(&work.path().join("src"), &sheet());
+    let run = |name: &str, mutation| {
+        stage(
+            &input,
+            &work.path().join(name),
+            &Run {
+                cap: 30,
+                mutation,
+                ..Run::default()
+            },
+        )
+        .unwrap_or_else(|f| panic!("{}", f.error))
+    };
+    let omitting = run("omitting", Mutation::NoReliefNoRecovery);
+    let fallback = run("fallback", Mutation::NoRelief);
+    let manifest = |dir: &Path| -> Value {
+        serde_json::from_slice(&fs::read(dir.join("manifest.json")).unwrap()).unwrap()
+    };
+    let (m0, m1) = (manifest(&omitting), manifest(&fallback));
+    assert!(m0["hlod"]["omittedProxies"].as_u64().unwrap() > 0);
+    assert!(m0["hlod"].get("coarseMode").is_none());
+    assert_eq!(m1["hlod"]["omittedProxies"], 0);
+    assert_eq!(m1["hlod"]["coarseMode"], "ideal");
+    let r0 = rows(&omitting.join("proxies.jsonl"));
+    let r1 = rows(&fallback.join("proxies.jsonl"));
+    let quick: BTreeSet<(u64, u64)> = r1
+        .iter()
+        .filter(|r| !r["quick"].is_null())
+        .map(|r| (r["first"].as_u64().unwrap(), r["depth"].as_u64().unwrap()))
+        .collect();
+    assert!(r1.iter().any(|r| r["quick"]["reason"] == "fallback"));
+    assert!(r1
+        .iter()
+        .all(|r| r["quick"].is_null() || r["quick"]["reason"] != "mode"));
+    // Every ideal tile of the fallback bake is the omitting bake's tile at that cell.
+    for r in r1.iter().filter(|r| r["quick"].is_null()) {
+        let same = r0
+            .iter()
+            .find(|o| o["uri"] == r["uri"])
+            .unwrap_or_else(|| panic!("{} only in the fallback bake", r["uri"]));
+        assert_eq!(same["sha256"], r["sha256"], "{}", r["uri"]);
+    }
+    // Upward closed: a quick tile's parent cell (the smallest enclosing published cell) is quick.
+    for r in r1.iter().filter(|r| !r["quick"].is_null()) {
+        let (first, end, depth) = (
+            r["first"].as_u64().unwrap(),
+            r["end"].as_u64().unwrap(),
+            r["depth"].as_u64().unwrap(),
+        );
+        if let Some(parent) = r1
+            .iter()
+            .filter(|p| {
+                p["depth"].as_u64().unwrap() < depth
+                    && p["first"].as_u64().unwrap() <= first
+                    && end <= p["end"].as_u64().unwrap()
+            })
+            .max_by_key(|p| p["depth"].as_u64().unwrap())
+        {
+            assert!(
+                !parent["quick"].is_null(),
+                "{} under ideal {}",
+                r["uri"],
+                parent["uri"]
+            );
+        }
+    }
+    assert!(!quick.is_empty());
 }
