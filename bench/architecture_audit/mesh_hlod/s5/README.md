@@ -72,6 +72,17 @@ refusal mutants for every rule plus `triangleCap` over surface and skirt togethe
 `interfaceCensus.quickTiles`, `quickSkirtFaces` and `quickUncoveredBorderEdges` must equal
 the oracle's.
 
+Mixed archives (ideal mode's fallback, 2026-12-06): the tileset may declare
+`coarseMode: "ideal"`, which admits quick tiles in an upward-closed region (the same
+nearest-content-ancestor rule) of at least one tile; the all-quick rule binds `"quick"` only.
+Any `descendantRecovery` payload in an archive declaring either mode is refused
+(`quickRegion`). `quick_controls.py` adds a mixed archive (two ideal tiles, a quick sibling
+and a quick root), the same without the sibling's skirt (both reports equal outside the quick
+census and timings), an all-quick `"ideal"` archive, and refusals: an ideal parent over the
+quick sibling, `"ideal"` with no quick tile, the undeclared and `"mixed"` modes, recovery on
+an ideal tile, and the ideal tile beside the quick sibling with a dropped or moved border
+vertex (its own exact-seam families).
+
 D11 border relief (A1, 2026-10-30): `relief.py` re-derives every declared relief step
 from source incidence alone, in IEEE double like the producer:
 - the shared border graph per depth;

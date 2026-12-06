@@ -1,7 +1,9 @@
-"""Quick coarse tiles (`mesh --coarseMode quick`), checked independently.
+"""Quick coarse tiles, checked independently.
 
-The root ``tileset.json`` declares ``asset.extras.rustyTiles.coarseMode = "quick"``; then
-every coarse content tile (content with content below) is quick. A quick payload declares
+The root ``tileset.json`` declares ``asset.extras.rustyTiles.coarseMode``: ``"quick"``
+(``mesh --coarseMode quick``) binds every coarse content tile (content with content below) to
+quick; ``"ideal"`` (ideal mode's fallback: a cell whose ideal build failed, and every cell
+above it) admits quick tiles in an upward-closed region holding at least one. A quick payload declares
 ``asset.extras.rustyTiles.coarse`` {mode "quick", surfaceTriangles n, skirtLength L}: its
 decoded faces in scene order are ``[0, n)`` surface and ``[n, total)`` skirt. A quick tile
 has no border contract: the census skips its border arcs and seam owner, and the S1b audit
@@ -9,11 +11,11 @@ join passes over it. Only its surface faces enter the census store, so every lat
 (folds, fold recount, drops, crossings, representatives, winding, surface error) reads its
 surface alone. The cap, identity and texture checks keep reading every face.
 
-- ``quickDeclaration``: the tileset's ``coarseMode`` is the string "quick"; a payload
-  declares ``coarse`` only under it; the declaration's exact shape (no repeated field),
-  ``1 <= n <=`` the payload's faces, no declaration on a leaf (a content tile with no
-  content below), one declaration for every payload of a tile, and under the tileset's
-  declaration every coarse content tile is quick.
+- ``quickDeclaration``: the tileset's ``coarseMode`` is the string "quick" or "ideal"; a
+  payload declares ``coarse`` only under it; the declaration's exact shape (no repeated
+  field), ``1 <= n <=`` the payload's faces, no declaration on a leaf (a content tile with no
+  content below), one declaration for every payload of a tile; under "quick" every coarse
+  content tile is quick, under "ideal" at least one is.
 - ``quickSkirt``: ``L <= 2 G (1 + 2^-20) + 4 ulp32(M)``; ``L > 0`` when skirt faces exist;
   every skirt face has one or two surface corners; two are an open surface edge (one surface
   face with three distinct keys uses it) which the skirt face runs in reverse; one is a
@@ -23,8 +25,9 @@ surface alone. The cap, identity and texture checks keep reading every face.
   |coordinate| of the tile's face corners in that frame, ``ulp32(m) = 2^(floor(log2 m) - 23)``
   (``2^-149`` below ``2^-126``). Keys are the placed (root-frame) f32 keys of the census
   store, as native's are its common-frame canonical keys.
-- ``quickRegion``: the nearest content ancestor of a quick tile is quick, and no quick tile
-  or that ancestor declares ``descendantRecovery``.
+- ``quickRegion``: the nearest content ancestor of a quick tile is quick (the quick tiles are
+  upward-closed), and no payload of an archive declaring ``coarseMode`` declares
+  ``descendantRecovery``: no producer writes both.
 
 ``quickUncoveredBorderEdges`` (report-only): open surface edges of quick tiles whose two
 corners are border keys (held by a leaf outside the tile) and that no skirt face runs in
@@ -61,14 +64,15 @@ def pairs(items):
 
 
 def archive_mode(doc, require):
-    """Whether the root tileset declares quick mode (`rustyTiles.coarseMode`)."""
+    """The root tileset's `rustyTiles.coarseMode`: None, 'quick' or 'ideal'."""
     extras = doc.get('asset', {}).get('extras', {})
     rusty = extras.get('rustyTiles', {}) if isinstance(extras, dict) else {}
     if not isinstance(rusty, dict) or 'coarseMode' not in rusty:
-        return False
-    require(rusty['coarseMode'] == 'quick' and isinstance(rusty['coarseMode'], str), 'quickDeclaration',
-            'tileset.json coarseMode is not the string "quick"')
-    return True
+        return None
+    mode = rusty['coarseMode']
+    require(isinstance(mode, str) and mode in ('quick', 'ideal'), 'quickDeclaration',
+            'tileset.json coarseMode is not the string "quick" or "ideal"')
+    return mode
 
 
 def declared(data, require):
@@ -100,20 +104,24 @@ def content_below(t):
 
 
 def declarations(tiles, archive, require, mode):
-    """Tile id -> (n, L) for every quick tile; refuses declarations outside quick mode, leaf
-    declarations, disagreeing payloads, the region rule and an undeclared coarse tile."""
+    """Tile id -> (n, L) for every quick tile; refuses declarations outside a declared
+    ``coarseMode``, recovery in a declared archive, leaf declarations, disagreeing payloads,
+    the region rule, an undeclared coarse tile under "quick" and no quick tile under "ideal"."""
     import recovery
+    if mode:
+        for t in tiles:
+            require(not any(recovery.marker(archive.read(u), require) for u in t['contents']), 'quickRegion',
+                    f'tile {t["id"]} declares descendantRecovery in an archive declaring coarseMode: '
+                    'no producer writes both')
     out = {}
     for t in tiles:
         found = [declared(archive.read(u), require) for u in t['contents']]
         if not any(found):
             continue
         require(mode, 'quickDeclaration',
-                'a payload declares coarse but tileset.json does not declare rustyTiles.coarseMode "quick"')
+                'a payload declares coarse but tileset.json does not declare rustyTiles.coarseMode')
         require(content_below(t), 'quickDeclaration', f'leaf tile {t["id"]} declares a quick coarse tile')
         require(None not in found and len(set(found)) == 1, 'quickDeclaration', f'tile {t["id"]}: payloads disagree')
-        require(not any(recovery.marker(archive.read(u), require) for u in t['contents']), 'quickRegion',
-                f'quick tile {t["id"]} declares descendantRecovery: quick mode has no recovery root')
         out[int(t['id'])] = found[0]
     for t in tiles:
         if int(t['id']) not in out:
@@ -123,16 +131,16 @@ def declarations(tiles, archive, require, mode):
             a = a['parent']
         if a is None:
             continue
-        require(not any(recovery.marker(archive.read(u), require) for u in a['contents']), 'quickRegion',
-                f'quick tile {t["id"]}: its nearest content ancestor {a["id"]} declares descendantRecovery: '
-                'quick mode has no recovery root')
         require(int(a['id']) in out, 'quickRegion',
                 f'quick tile {t["id"]}: its nearest content ancestor {a["id"]} is not quick')
-    if mode:
+    if mode == 'quick':
         for t in tiles:
             if t['contents'] and content_below(t):
                 require(int(t['id']) in out, 'quickDeclaration',
                         f'tileset.json declares coarseMode "quick" but coarse tile {t["id"]} does not declare coarse')
+    if mode == 'ideal':
+        require(out, 'quickDeclaration', 'tileset.json declares coarseMode "ideal" but no coarse tile is quick: '
+                'it declares a fallback that did not occur')
     return out
 
 

@@ -1284,9 +1284,8 @@ pub(super) struct Store {
     crossings: bool,
     /// Payloads declaring a quick coarse tile (`quick`); none leaves every quick pass out.
     quick_payloads: u64,
-    /// The tileset declares `rustyTiles.coarseMode = "quick"`: every coarse content tile is
-    /// quick, and only then may a payload declare `coarse`.
-    quick_archive: bool,
+    /// The tileset's `rustyTiles.coarseMode`; only under it may a payload declare `coarse`.
+    coarse_mode: Option<quick::Mode>,
 }
 /// The sizes of one store, from the validation's memory plan (#342).
 #[derive(Clone, Copy, Debug)]
@@ -1346,7 +1345,7 @@ impl Store {
             resources,
             crossings: false,
             quick_payloads: 0,
-            quick_archive: false,
+            coarse_mode: None,
         })
     }
     /// Also count coarse self-intersections (`interfaceCensus.coarseCrossings`).

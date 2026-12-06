@@ -36,6 +36,18 @@ Valid in both validators (native `interfaceCensus.quickTiles`, `quickSkirtFaces`
   quick tiles at level 1 and a quick root.
 - ideal-only: an ideal root copying the leaves, no tileset declaration: neither report names
   quick.
+- ideal-mode-all-quick: quick-nested under `coarseMode: "ideal"` (every coarse tile fell back).
+
+Mixed archives (`coarseMode: "ideal"`, ideal mode's fallback): three leaves tile a 6 x 1 floor,
+X = [0, 2], Y = [2, 4] and Z = [4, 6], the Y | Z border bending out to Q = (4.25, 0.5, 0). Two
+ideal tiles copy X and Y (Y's copy keeps Q), a quick sibling reduces Z to its rectangle with a
+skirt (dropping Q), and a quick root reduces all three. The ideal tile over Y keeps its exact
+border beside its quick same-depth neighbour.
+
+- mixed-valid: both validators pass; the census counts two quick tiles.
+- mixed-skirt-removed: the quick sibling without its skirt: valid, its edge (4, 0)-(4, 1), held
+  by leaf Y, is counted in quickUncoveredBorderEdges; outside the quick census and timings the
+  oracle's report and native's checks and interfaceCensus equal mixed-valid's.
 
 Refused, with the family both validators name:
 
@@ -47,7 +59,9 @@ Refused, with the family both validators name:
   JSON, before any family reads it), a leaf declaring it, two references of one tile disagreeing;
   quick-attack-undeclared-archive (ideal-nested with both coarse tiles declaring
   {n = all, L = 0} and no tileset declaration); quick-attack-inner-undeclared (tileset
-  declared, the inner tile left ideal); tileset coarseMode "ideal" and 1.
+  declared "quick", the inner tile left ideal); tileset coarseMode "mixed" and 1;
+  ideal-mode-no-quick (ideal-only declaring "ideal": no fallback occurred); mixed-undeclared
+  (mixed-valid with no tileset declaration); mixed-mode-mixed (coarseMode "mixed").
 - quickSkirt: L above 2 G; a bottom corner 0.75 below its top (beyond L); skirt faces with
   L = 0; a skirt face whose corners are all surface vertices; one with no surface corner;
   one whose two surface corners are an interior edge; one along an open edge in the surface's
@@ -56,7 +70,14 @@ Refused, with the family both validators name:
   five open edges from the run's first vertex); a bottom within L of nothing.
 - quickRegion: an ideal root over a quick tile (the attack with the root left undeclared),
   the same across an external tileset and inside an implicit subtree; a quick root declaring
-  descendantRecovery; an ideal recovering root over a quick tile.
+  descendantRecovery; an ideal recovering root over a quick tile; mixed-ideal-parent (the mixed
+  archive with an ideal root copying the leaves over the quick sibling); mixed-recovery (an
+  ideal tile of the mixed archive, away from the quick region, declaring descendantRecovery).
+- The ideal border family beside a quick neighbour: mixed-ideal-border-dropped (the ideal tile
+  over Y as two unit squares, dropping Q from the border it shares with the quick sibling:
+  native borderDisplacement, the oracle borderAudit, as ideal-nested); mixed-ideal-border-moved
+  (Q moved to (4.25, 0.5, 0.25) on the ideal tile, a vertex no leaf holds: both validators
+  interfaceSegments, the chord (4, 0)-(4, 1) of the exact leaf arc through Q missing).
 - triangleCap: a quick payload whose surface and skirt together exceed 8,192.
 
 Both the oracle and, with --binary, native validation must agree.
@@ -228,6 +249,13 @@ def tileset(root, mode='quick', g=G):
     return json.dumps(dict(asset=asset, geometricError=g, root=root), separators=(',', ':'))
 
 
+# The mixed archive's leaves: X = [0, 2], Y = [2, 4], Z = [4, 6], the Y | Z border through Q.
+Q = [4.25, 0.5, 0]
+X = squares(0, 2)
+Y = square(2) + [[[3, 0, 0], [4, 0, 0], Q], [[3, 0, 0], Q, [4, 1, 0]], [[3, 0, 0], [4, 1, 0], [3, 1, 0]]]
+Z = [[[4, 0, 0], [5, 0, 0], Q], [[5, 0, 0], [5, 1, 0], Q], [[5, 1, 0], [4, 1, 0], Q]] + square(5)
+
+
 def generate(root):
     root = Path(root)
     root.mkdir(parents=True, exist_ok=True)
@@ -332,6 +360,35 @@ def generate(root):
              document=tileset(r))
     implicit('quick-implicit', quick(top, skirt), counts=census(3, 24))
     case('ideal-only', ideal(LEFT + RIGHT), mode=None)
+    case('ideal-mode-all-quick', quick(top, skirt), children=below('inner.glb'), mode='ideal',
+         files=[('inner.glb', quick(inner, hang(inner)))], census=census(2, 16))
+    case('ideal-mode-no-quick', ideal(LEFT + RIGHT), 'quickDeclaration', 'no coarse tile is quick', mode='ideal')
+
+    def mixed(name, check=None, reason=None, mode='ideal', top_payload=None, a=None, b=None, c=None, counts=None):
+        """Leaves X, Y, Z; tiles a (ideal over X), b (ideal over Y), c (quick over Z) under a
+        quick root, unless replaced."""
+        whole = surface(0, 6)
+        sibling = surface(4, 6)
+        files = [('x.glb', payload(X, leaf=True)), ('y.glb', payload(Y, leaf=True, first=len(X))),
+                 ('z.glb', payload(Z, leaf=True, first=len(X) + len(Y))),
+                 ('a.glb', a or ideal(X)), ('b.glb', b or ideal(Y)), ('c.glb', c or quick(sibling, hang(sibling))),
+                 ('coarse.glb', top_payload or quick(whole, hang(whole)))]
+        r = tile(None, [dict(tile(t + '.glb', [tile(leaf + '.glb')]), geometricError=G)
+                        for t, leaf in (('a', 'x'), ('b', 'y'), ('c', 'z'))])
+        r['content'] = {'uri': 'coarse.glb'}
+        r['geometricError'] = G
+        case(name, None, check, reason, files=files, leaves=(X, Y, Z), census=counts, document=tileset(r, mode))
+    sibling = surface(4, 6)
+    mixed('mixed-valid', counts=census(2, 16))
+    mixed('mixed-skirt-removed', c=quick(sibling, [], length=0), counts=census(2, 8, 1))
+    mixed('mixed-ideal-parent', 'quickRegion', 'is not quick', top_payload=ideal(X + Y + Z))
+    mixed('mixed-undeclared', 'quickDeclaration', 'tileset.json does not declare', mode=None)
+    mixed('mixed-mode-mixed', 'quickDeclaration', 'not the string', mode='mixed')
+    mixed('mixed-recovery', 'quickRegion', 'declares descendantRecovery in an archive declaring coarseMode',
+          a=ideal(X, recovery=True))
+    mixed('mixed-ideal-border-dropped', ('borderAudit', 'borderDisplacement'), b=ideal(squares(2, 4)))
+    moved = [[[p[0], p[1], 0.25] if p == Q else p for p in f] for f in Y]
+    mixed('mixed-ideal-border-moved', 'interfaceSegments', b=ideal(moved))
     # The border contract binds an ideal tile; the attack declares it quick.
     case('ideal-nested', ideal(LEFT + RIGHT), ('borderAudit', 'borderDisplacement'), children=below('inner.glb'),
          mode=None, files=[('inner.glb', ideal(inner))])
@@ -340,7 +397,7 @@ def generate(root):
          files=[('inner.glb', quick(inner, [], length=0))])
     case('quick-attack-inner-undeclared', quick(top, skirt), 'quickDeclaration', 'does not declare coarse',
          children=below('inner.glb'), files=[('inner.glb', ideal(inner))])
-    case('quick-tileset-mode-ideal', quick(top, skirt), 'quickDeclaration', 'not the string', mode='ideal')
+    case('quick-tileset-mode-mixed', quick(top, skirt), 'quickDeclaration', 'not the string', mode='mixed')
     case('quick-tileset-mode-number', quick(top, skirt), 'quickDeclaration', 'not the string', mode=1)
     # quickDeclaration
     case('quick-n-above-faces', quick(top, skirt, n=len(top + skirt) + 1), 'quickDeclaration', 'exceeds')
@@ -385,8 +442,10 @@ def generate(root):
     case('quick-region-external', ideal(LEFT + RIGHT), 'quickRegion', 'is not quick', children=below(None, ideal_link),
          files=[('inner.glb', quick(inner, hang(inner))), ('inner.json', external)])
     implicit('quick-region-implicit', ideal(squares(0, 4)), 'quickRegion', 'is not quick')
-    case('quick-recovery-root', quick(top, skirt, recovery=True), 'quickRegion', 'declares descendantRecovery')
-    case('quick-recovery-parent', ideal(LEFT + RIGHT, recovery=True), 'quickRegion', 'declares descendantRecovery',
+    case('quick-recovery-root', quick(top, skirt, recovery=True), 'quickRegion',
+         'declares descendantRecovery in an archive declaring coarseMode')
+    case('quick-recovery-parent', ideal(LEFT + RIGHT, recovery=True), 'quickRegion',
+         'declares descendantRecovery in an archive declaring coarseMode',
          children=below('inner.glb'), files=[('inner.glb', quick(inner, hang(inner)))])
     # The cap applies to surface and skirt together.
     case('quick-faces-past-cap', quick(top, (skirt * 1024)[:8192 - len(top) + 1]), 'triangleCap', '8193')
@@ -408,7 +467,7 @@ def reported(census):
 def run(root, binary=None):
     from oracle import audit, Failure
     root = Path(root)
-    results = []
+    results, oracles, natives = [], {}, {}
     for c in generate(root):
         folder = root / c['name']
         result = None
@@ -422,6 +481,7 @@ def run(root, binary=None):
             assert e.check == want and reason in e.detail, (c['name'], e.check, e.detail)
             oracle = e.check
         if result is not None:
+            oracles[c['name']] = result
             census = {k: result[k] for k in QUICK if k in result}
             assert census == (c['census'] or {}), (c['name'], census)
         native = 'not run'
@@ -449,9 +509,25 @@ def run(root, binary=None):
                 listed = {'quickDeclaration', 'quickSkirt', 'quickRegion'} & set(report['checks'])
                 assert listed == (set() if c['name'] == 'ideal-only' else
                                   {'quickDeclaration', 'quickSkirt', 'quickRegion'}), (c['name'], listed)
+                # The ideal side: the checks run and the interface census (the archive's
+                # bytes, sizes and scaled limits differ with the skirt).
+                natives[c['name']] = dict(checks=report['checks'], interfaceCensus=interface)
                 native = 'pass'
         results.append(dict(name=c['name'], oracle=oracle, native=native))
+    # Removing the quick sibling's skirt leaves the ideal side unchanged.
+    for reports in (oracles, natives) if binary else (oracles,):
+        a, b = (unskirted(reports[n]) for n in ('mixed-valid', 'mixed-skirt-removed'))
+        assert a == b, ('mixed-skirt-removed', a, b)
     return results
+
+
+def unskirted(value):
+    """A report less the quick census and its timings (fields named ``...Seconds``)."""
+    if isinstance(value, dict):
+        return {k: unskirted(v) for k, v in value.items() if k not in QUICK and not k.endswith('Seconds')}
+    if isinstance(value, list):
+        return [unskirted(v) for v in value]
+    return value
 
 
 if __name__ == '__main__':

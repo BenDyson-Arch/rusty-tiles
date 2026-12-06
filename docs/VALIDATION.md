@@ -261,7 +261,7 @@ The report's `interfaceCensus` is derived from the archive alone, using decoded 
 | `droppedComponents`, `droppedByDepth` | Child components that coarse payloads no longer hold, by delivered cell depth |
 | `textureRefinableTiles`, `textureBoundTiles` | Tiles refinable to finer texels, and those whose `geometricError` is within 1% of the texture term |
 | `coarseCrossings` | Only with `--coarseCrossings`: coarse tiles checked (`tiles`, `faces`), those over the census's own work budget (`incompleteTiles`), and face pairs meeting outside their common corners, present in the children or new (`crossingTiles`, `newTiles`, `presentPairs`, `newPairs`, the same `ByDepth`, and `listedTiles`); see [coarse self-intersections](#coarse-self-intersections) |
-| `quickTiles`, `quickSkirtFaces` | Only when the archive has a quick coarse tile: quick tiles, and the skirt faces their payloads publish; see [quick coarse tiles](#quick-coarse-tiles) |
+| `quickTiles`, `quickSkirtFaces` | Only when the archive has a quick coarse tile (either declared `coarseMode`): quick tiles, and the skirt faces their payloads publish; see [quick coarse tiles](#quick-coarse-tiles) |
 | `coarseNormals` | Coarse tiles that publish `NORMAL` and their faces (`tiles`, `faces`), tiles whose `NORMAL` is not compared (`skippedTiles`), and those with a face shaded against its winding (`invertedTiles`, `invertedFaces`, and the same `ByDepth`, by cell depth), against `boundDegrees` (90); see [coarse normals](#coarse-normals) |
 
 ### Coarse normals
@@ -361,26 +361,32 @@ Validation fails `lastResort` when:
 
 ### Quick coarse tiles
 
-`mesh --coarseMode quick` publishes coarse tiles with no shared-border contract. The root `tileset.json` declares the mode, and each coarse payload declares itself, in a strict object with exactly three fields:
+`mesh --coarseMode quick` publishes coarse tiles with no shared-border contract, and so does ideal mode (the default) for a cell whose ideal build fails (a fallback) and for every cell above it. The root `tileset.json` declares the mode, and each quick payload declares itself, in a strict object with exactly three fields:
 
 ```json
-{"asset":{"extras":{"rustyTiles":{"lod":"hlod","coarseMode":"quick", ...}}}}
+{"asset":{"extras":{"rustyTiles":{"lod":"hlod","coarseMode":"quick" or "ideal", ...}}}}
 {"extras":{"rustyTiles":{"coarse":{"mode":"quick","surfaceTriangles":1840,"skirtLength":0.42}}}}
 ```
 
 The payload's triangles in scene order (nodes, then primitives, then index order) are `surfaceTriangles` surface faces followed by skirt faces. A tile is quick when its payload declares `coarse`.
 
-**What binds the exemption.** A quick tile is exempt from the border contract (below), so the declaration is bound to the archive, not taken from the payload alone. Only the root `tileset.json`'s `asset.extras.rustyTiles.coarseMode` is read; external tileset documents do not declare it. A payload may declare `coarse` only when the tileset declares `coarseMode: "quick"`, and then every coarse content tile (a tile with content and content below it) must declare it: an archive is all-quick or all-ideal. A payload `coarse` of any shape in an archive without the tileset declaration is refused; no 0.4.x producer writes either declaration, so 0.4.x archives are unaffected.
+**What binds the exemption.** A quick tile is exempt from the border contract (below), so the declaration is bound to the archive, not taken from the payload alone. Only the root `tileset.json`'s `asset.extras.rustyTiles.coarseMode` is read; external tileset documents do not declare it. A payload may declare `coarse` only when the tileset declares `coarseMode`:
+
+- `"quick"` (quick mode): every coarse content tile (a tile with content and content below it) must declare it;
+- `"ideal"` (ideal mode with fallbacks): quick tiles are allowed in an upward-closed region (below), and at least one must exist. The producer declares `"ideal"` only when a fallback occurred, so an ideal-mode archive without one is byte-identical to one from a producer without fallbacks.
+
+Without the declaration every coarse tile is ideal. A payload `coarse` of any shape in an archive without the tileset declaration is refused; no 0.4.x producer writes either declaration, so 0.4.x archives are unaffected.
 
 Validation fails `quickDeclaration` when:
 
-- the tileset's `coarseMode` is anything other than the string `"quick"`, or appears on an archive not held to HLOD;
-- a payload declares `coarse` and the tileset does not declare `coarseMode: "quick"`;
+- the tileset's `coarseMode` is anything other than the string `"quick"` or `"ideal"`, or appears on an archive not held to HLOD;
+- a payload declares `coarse` and the tileset does not declare `coarseMode`;
 - the payload object has another shape: an unknown, missing or repeated field, a `mode` other than `"quick"`, a `surfaceTriangles` that is not an unsigned integer of at least 1, a `skirtLength` that is not a finite number of at least 0 (a repeated key anywhere in payload JSON is already refused at decode as invalid JSON);
 - `surfaceTriangles` exceeds the payload's triangles;
 - a leaf (a content tile with no content below it) declares it;
 - the payloads of one tile disagree (an undeclared payload of a quick tile disagrees too);
-- under the tileset declaration, a coarse content tile does not declare it.
+- under `"quick"`, a coarse content tile does not declare it;
+- under `"ideal"`, no tile declares it: the declaration states a fallback that did not occur.
 
 It fails `quickSkirt` when:
 
@@ -395,7 +401,9 @@ Open edges are counted on canonical keys, over the faces with three distinct cor
 
 The step bound follows the producer's fans: along a chain of open border edges, a run of at most four edges shares the bottom of the run's first vertex, each edge `a → b` gets the face `[b, a, bottom]`, and the run ends with the connector `[b_last, bottom, bottom(b_last)]`. Distances are measured in the payload's decoded frame (node transforms applied, before the tile's placement), as the producer measures them; surface keys, open edges and steps use the common-frame canonical keys of the other checks. M is the largest absolute coordinate of the payload's face corners in that frame (over a tile's payloads for the L bound), and ulp32(m) = 2^(⌊log2 m⌋ − 23), the f32 spacing at m (2^-149 below 2^-126). The relative term covers the f64 node-chain evaluation; the absolute term covers f32 rounding of positions far from the origin. Native and the S5 oracle use the same formulas.
 
-It fails `quickRegion` when the nearest content ancestor of a quick tile is not quick, or when a quick tile or that ancestor declares `descendantRecovery`: quick mode has no recovery root.
+It fails `quickRegion` when the nearest content ancestor of a quick tile is not quick (in either mode, so the quick tiles are upward-closed: every content ancestor of a quick tile is quick, and the root is whenever any tile is), or when any payload of an archive declaring `coarseMode` declares `descendantRecovery`: no producer writes both, and ideal mode's fallback replaces root recovery. 0.4.x archives with recovery declare no `coarseMode` and validate as before.
+
+**Mixed archives.** In an `"ideal"` archive an ideal tile can sit beside a quick tile at the same depth. The ideal tile keeps its whole contract: every exact-seam family (`interfacePoints`, `interfaceSegments`, `interfaceWinding`, `borderDisplacement`, the seam owner) runs on it as in an all-ideal archive. A quick tile pushes no border images, so the same-depth and mixed-depth groups (`sameDepthBorderGap`, `terminalBorderLock`, `mixedDepthBorderGap`) hold ideal tiles and leaves only; the quick neighbour's skirt is not read by any ideal tile's check. The S5 `quick` controls pin this: an ideal tile beside a quick sibling validates with or without the sibling's skirt (and both reports agree outside the quick census), and the same ideal tile with a dropped or moved border vertex beside it is refused by its own border families.
 
 A quick tile is exempt from the border rules (`interfacePoints`, `interfaceSegments` and `interfaceWinding` chords, `borderDisplacement`), takes no part in `sameDepthBorderGap`, `terminalBorderLock` or `mixedDepthBorderGap`, and has no seam owner. Its surface faces alone feed the fold recount, the equal-direction check (without contracted arcs), the drop recount (for the tile and as a child of its parent), `coarseCrossings`, `surfaceErrorExtents` and `coarseNormals`. `triangleCap`, `hlodFeatureIds`, `textureError` and descendant recovery read every face. The three quick checks are listed in `checks` only when a quick tile is present; archives without one validate as before.
 

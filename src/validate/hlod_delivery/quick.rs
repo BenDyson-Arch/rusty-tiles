@@ -1,6 +1,8 @@
-//! Quick coarse tiles (`mesh --coarseMode quick`). The root `tileset.json` declares
-//! `asset.extras.rustyTiles.coarseMode = "quick"`, and then every coarse content tile is
-//! quick. A quick payload declares `asset.extras.rustyTiles.coarse` {mode "quick",
+//! Quick coarse tiles. The root `tileset.json` declares
+//! `asset.extras.rustyTiles.coarseMode`: `"quick"` (`mesh --coarseMode quick`) binds every
+//! coarse content tile to quick; `"ideal"` (ideal mode's fallback: a cell whose ideal build
+//! failed, and every cell above it) admits quick tiles in an upward-closed region holding at
+//! least one. A quick payload declares `asset.extras.rustyTiles.coarse` {mode "quick",
 //! surfaceTriangles n, skirtLength L}: its triangles in scene order (nodes, primitives, index
 //! order) are `[0, n)` surface and `[n, total)` skirt. A quick tile has no border contract,
 //! so the exact-seam families (`border`, its images in the pairwise depth rules, `seamOwner`
@@ -8,10 +10,11 @@
 //! family reads its surface only. `triangleCap`, identity, texture and recovery keep reading
 //! every triangle.
 //!
-//! - `quickDeclaration`: the tileset's `coarseMode` is the string "quick" (in an HLOD
-//!   tileset); a payload declares `coarse` only under it; the declaration's exact shape,
+//! - `quickDeclaration`: the tileset's `coarseMode` is the string "quick" or "ideal" (in an
+//!   HLOD tileset); a payload declares `coarse` only under it; the declaration's exact shape,
 //!   `1 <= n <=` the payload's triangles, no declaration on a leaf, one declaration for every
-//!   payload of a tile; under it every coarse content tile is quick.
+//!   payload of a tile; under "quick" every coarse content tile is quick, under "ideal" at
+//!   least one is.
 //! - `quickSkirt`: `L <= 2 G (1 + 2^-20) + 4 ulp32(M)`; `L > 0` when skirt faces exist; every
 //!   skirt face has one or two surface corners (keys a surface face uses): two are an open
 //!   surface edge (one nondegenerate surface face uses it) which the skirt face runs in
@@ -20,8 +23,9 @@
 //!   one of the face's surface corners. M is the largest |coordinate| of the payload's face
 //!   corners; distances are measured in the payload's decoded frame before placement, as the
 //!   producer measures them. Keys are the common-frame canonical keys of every other check.
-//! - `quickRegion`: the nearest content ancestor of a quick tile is quick, and no quick tile
-//!   (nor that ancestor) declares `descendantRecovery`: quick mode has no recovery root.
+//! - `quickRegion`: the nearest content ancestor of a quick tile is quick (so the quick tiles
+//!   are upward-closed), and no payload of an archive declaring `coarseMode` declares
+//!   `descendantRecovery`: no producer writes both.
 //!
 //! `interfaceCensus.quickUncoveredBorderEdges` (report-only) counts the open surface edges of
 //! quick tiles whose two corners are border keys (held by a leaf outside the tile) and that no
@@ -316,6 +320,16 @@ impl Skirt {
     }
 }
 
+/// The tileset's `rustyTiles.coarseMode`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Mode {
+    /// `"quick"`: every coarse content tile is quick.
+    Quick,
+    /// `"ideal"`: quick tiles (ideal mode's fallbacks and the cells above them) form an
+    /// upward-closed region holding at least one tile.
+    Ideal,
+}
+
 /// Quick tiles: their count and skirt faces (`interfaceCensus.quickTiles`).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(super) struct QuickCensus {
@@ -325,7 +339,7 @@ pub(super) struct QuickCensus {
 
 impl Store {
     /// The root tileset's `asset.extras.rustyTiles.coarseMode`: absent, or the string
-    /// "quick" in an HLOD tileset, which binds every coarse content tile to quick mode.
+    /// "quick" or "ideal" in an HLOD tileset.
     pub(in crate::validate) fn expect_coarse_mode(
         &mut self,
         tileset: &serde_json::Value,
@@ -340,13 +354,16 @@ impl Store {
                 "coarseMode is declared outside an HLOD tileset",
             ));
         }
-        if mode.as_str() != Some("quick") {
-            return Err(bad(
-                "quickDeclaration",
-                "tileset.json coarseMode is not the string \"quick\"",
-            ));
-        }
-        self.quick_archive = true;
+        self.coarse_mode = Some(match mode.as_str() {
+            Some("quick") => Mode::Quick,
+            Some("ideal") => Mode::Ideal,
+            _ => {
+                return Err(bad(
+                    "quickDeclaration",
+                    "tileset.json coarseMode is not the string \"quick\" or \"ideal\"",
+                ))
+            }
+        });
         Ok(())
     }
 
@@ -359,14 +376,14 @@ impl Store {
             .map_err(sql)
     }
 
-    /// Records an admitted payload declaration, only under the tileset's quick declaration.
+    /// Records an admitted payload declaration, only under the tileset's `coarseMode`.
     /// The tables are created at the first one, so archives without a quick payload keep
     /// their store unchanged.
     pub(super) fn record_quick(&mut self, rank: u64, quick: Quick) -> Result<(), Error> {
-        if !self.quick_archive {
+        if self.coarse_mode.is_none() {
             return Err(bad(
                 "quickDeclaration",
-                "a payload declares coarse but tileset.json does not declare rustyTiles.coarseMode \"quick\"",
+                "a payload declares coarse but tileset.json does not declare rustyTiles.coarseMode",
             ));
         }
         if self.quick_payloads == 0 {
@@ -383,19 +400,38 @@ impl Store {
     }
 
     /// Resolves every quick declaration per tile, once, before any coarse check reads it:
-    /// no leaf declares one and every payload of a tile declares the same. Fills
-    /// `quick_tiles`, checks the region rule, then that every coarse content tile is quick.
+    /// no payload of the archive declares recovery, no leaf declares one and every payload of
+    /// a tile declares the same. Fills `quick_tiles`, checks the region rule, then that
+    /// every coarse content tile is quick ("quick") or that one is ("ideal").
     pub(super) fn resolve_quick(&self, effort: &Effort) -> Result<QuickCensus, Error> {
         let mut census = QuickCensus::default();
-        if !self.quick_archive {
+        let Some(mode) = self.coarse_mode else {
             return Ok(census);
-        }
+        };
         self.quick_tables()?;
+        // One scan of the references, as the archive's other EXISTS scans.
+        effort.charge(SEEK_UNITS)?;
+        let recovering: Option<i64> = self
+            .connection
+            .query_row(
+                "SELECT min(r.tile) FROM refs r JOIN payloads p ON p.rank=r.rank WHERE p.recovery=1",
+                [],
+                |r| r.get(0),
+            )
+            .map_err(sql)?;
+        if let Some(tile) = recovering {
+            return Err(bad(
+                "quickRegion",
+                &format!(
+                    "tile {tile} declares descendantRecovery in an archive declaring coarseMode: no producer writes both"
+                ),
+            ));
+        }
         let mut query = self
             .connection
             .prepare(
                 "SELECT r.tile,t.leaf,count(q.rank),count(*),min(q.surface),max(q.surface),
-                    min(q.skirt),max(q.skirt),sum(p.triangles-q.surface),max(p.recovery)
+                    min(q.skirt),max(q.skirt),sum(p.triangles-q.surface)
                  FROM refs r JOIN tiles t ON t.id=r.tile JOIN payloads p ON p.rank=r.rank
                  LEFT JOIN quick q ON q.rank=r.rank
                  WHERE r.tile IN (SELECT r2.tile FROM refs r2 JOIN quick q2 ON q2.rank=r2.rank)
@@ -432,14 +468,6 @@ impl Store {
                     &format!("tile {tile}: payloads disagree"),
                 ));
             }
-            if row.get::<_, Option<bool>>(9).map_err(sql)?.unwrap_or(false) {
-                return Err(bad(
-                    "quickRegion",
-                    &format!(
-                        "quick tile {tile} declares descendantRecovery: quick mode has no recovery root"
-                    ),
-                ));
-            }
             insert
                 .execute(rusqlite::params![tile, skirt])
                 .map_err(sql)?;
@@ -450,13 +478,21 @@ impl Store {
         }
         drop(rows);
         self.quick_region(effort)?;
-        self.all_quick(effort)?;
+        match mode {
+            Mode::Quick => self.all_quick(effort)?,
+            Mode::Ideal if census.tiles == 0 => {
+                return Err(bad(
+                    "quickDeclaration",
+                    "tileset.json declares coarseMode \"ideal\" but no coarse tile is quick: it declares a fallback that did not occur",
+                ))
+            }
+            Mode::Ideal => {}
+        }
         Ok(census)
     }
 
-    /// `quickRegion`: the nearest content ancestor of every quick tile is quick (a recovery
-    /// root is not). One seek per ancestor walked (placeholders and content-less cells are
-    /// passed over).
+    /// `quickRegion`: the nearest content ancestor of every quick tile is quick. One seek per
+    /// ancestor walked (placeholders and content-less cells are passed over).
     fn quick_region(&self, effort: &Effort) -> Result<(), Error> {
         let mut quick = self
             .connection
@@ -466,9 +502,7 @@ impl Store {
             .connection
             .prepare_cached(
                 "SELECT t.parent,EXISTS(SELECT 1 FROM refs r WHERE r.tile=t.parent),
-                    EXISTS(SELECT 1 FROM quick_tiles q WHERE q.tile=t.parent),
-                    EXISTS(SELECT 1 FROM refs r JOIN payloads p ON p.rank=r.rank
-                           WHERE r.tile=t.parent AND p.recovery=1)
+                    EXISTS(SELECT 1 FROM quick_tiles q WHERE q.tile=t.parent)
                  FROM tiles t WHERE t.id=?1",
             )
             .map_err(sql)?;
@@ -478,19 +512,11 @@ impl Store {
             let mut at = tile;
             loop {
                 effort.charge(SEEK_UNITS)?;
-                let (parent, content, quick, recovery): (Option<i64>, bool, bool, bool) = up
-                    .query_row([at], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))
+                let (parent, content, quick): (Option<i64>, bool, bool) = up
+                    .query_row([at], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
                     .map_err(sql)?;
                 let Some(parent) = parent else { break };
                 if content {
-                    if recovery {
-                        return Err(bad(
-                            "quickRegion",
-                            &format!(
-                                "quick tile {tile}: its nearest content ancestor {parent} declares descendantRecovery: quick mode has no recovery root"
-                            ),
-                        ));
-                    }
                     if !quick {
                         return Err(bad(
                             "quickRegion",
@@ -533,10 +559,10 @@ impl Store {
         Ok(())
     }
 
-    /// A coarse tile's declared skirt length when it is quick: one seek, only in a quick
-    /// archive.
+    /// A coarse tile's declared skirt length when it is quick: one seek, only in an archive
+    /// declaring `coarseMode`.
     pub(super) fn quick_skirt(&self, tile: i64, effort: &Effort) -> Result<Option<f64>, Error> {
-        if !self.quick_archive {
+        if self.coarse_mode.is_none() {
             return Ok(None);
         }
         effort.charge(SEEK_UNITS)?;
@@ -907,11 +933,11 @@ mod tests {
     }
 
     /// Root 0 (rank 0) over coarse 1 (rank 1) over leaf 2 (rank 2), and leaf 3 (rank 3)
-    /// under the root; each coarse G is 1. The tileset declares quick mode; `quick` ranks
-    /// declare (2, `length`) and `recovery` ranks declare descendant recovery.
-    fn hierarchy(recovery: &[u64]) -> (Store, Effort) {
+    /// under the root; each coarse G is 1. The tileset declares `mode`; `recovery` ranks
+    /// declare descendant recovery.
+    fn hierarchy_in(mode: Mode, recovery: &[u64]) -> (Store, Effort) {
         let mut s = store();
-        s.quick_archive = true;
+        s.coarse_mode = Some(mode);
         for (id, parent) in [(0, None), (1, Some(0)), (2, Some(1)), (3, Some(0))] {
             s.tile(id, parent, IDENTITY).unwrap();
             s.kind(id, None, false, if id < 2 { 1. } else { 0. }, None)
@@ -935,12 +961,19 @@ mod tests {
         s.hierarchy(&effort).unwrap();
         (s, effort)
     }
-    fn region(quick: &[(u64, f64)], recovery: &[u64]) -> Result<QuickCensus, Error> {
-        let (mut s, effort) = hierarchy(recovery);
+    fn hierarchy(recovery: &[u64]) -> (Store, Effort) {
+        hierarchy_in(Mode::Quick, recovery)
+    }
+    /// `quick` ranks declare (2, `skirt`).
+    fn region_in(mode: Mode, quick: &[(u64, f64)], recovery: &[u64]) -> Result<QuickCensus, Error> {
+        let (mut s, effort) = hierarchy_in(mode, recovery);
         for &(rank, skirt) in quick {
             s.record_quick(rank, Quick { surface: 2, skirt })?;
         }
         s.resolve_quick(&effort)
+    }
+    fn region(quick: &[(u64, f64)], recovery: &[u64]) -> Result<QuickCensus, Error> {
+        region_in(Mode::Quick, quick, recovery)
     }
     fn refused<T: std::fmt::Debug>(r: Result<T, Error>, family: &str, reason: &str) {
         let error = r.unwrap_err().to_string();
@@ -967,9 +1000,10 @@ mod tests {
         let mut s = store();
         s.expect_coarse_mode(&serde_json::json!({"asset":{}}), true)
             .unwrap();
-        assert!(!s.quick_archive);
+        assert_eq!(s.coarse_mode, None);
         for bad in [
-            serde_json::json!("ideal"),
+            serde_json::json!("mixed"),
+            serde_json::json!("Quick"),
             serde_json::json!(1),
             serde_json::Value::Null,
         ] {
@@ -986,7 +1020,10 @@ mod tests {
         );
         s.expect_coarse_mode(&mode(serde_json::json!("quick")), true)
             .unwrap();
-        assert!(s.quick_archive);
+        assert_eq!(s.coarse_mode, Some(Mode::Quick));
+        s.expect_coarse_mode(&mode(serde_json::json!("ideal")), true)
+            .unwrap();
+        assert_eq!(s.coarse_mode, Some(Mode::Ideal));
         // Under it, every coarse content tile is quick.
         refused(
             region(&[], &[]),
@@ -1009,21 +1046,56 @@ mod tests {
                 skirt_faces: 16
             }
         );
-        // An ideal root over a quick tile, and a recovering one.
+        // An ideal root over a quick tile.
         refused(region(&[(1, 0.5)], &[]), "quickRegion", "0 is not quick");
-        refused(
-            region(&[(1, 0.5)], &[0]),
-            "quickRegion",
-            "ancestor 0 declares descendantRecovery",
-        );
-        // No quick tile declares recovery.
-        refused(
-            region(&[(0, 0.5), (1, 0.5)], &[0]),
-            "quickRegion",
-            "quick tile 0 declares descendantRecovery",
-        );
+        // No payload of a declared archive declares recovery: a recovering root over a
+        // quick tile, a quick root, or an ideal tile away from any quick one.
+        for (quick, recovery) in [
+            (&[(1, 0.5)][..], 0),
+            (&[(0, 0.5), (1, 0.5)][..], 0),
+            (&[(0, 0.5), (1, 0.5)][..], 3),
+        ] {
+            refused(
+                region(quick, &[recovery]),
+                "quickRegion",
+                &format!("tile {recovery} declares descendantRecovery in an archive declaring coarseMode"),
+            );
+        }
         refused(
             region(&[(0, 0.5), (1, 0.5), (2, 0.)], &[]),
+            "quickDeclaration",
+            "leaf tile 2",
+        );
+    }
+
+    #[test]
+    fn an_ideal_archive_holds_an_upward_closed_quick_region_of_at_least_one_tile() {
+        let ideal =
+            |quick: &[(u64, f64)], recovery: &[u64]| region_in(Mode::Ideal, quick, recovery);
+        // A fallback at tile 1 and the quick root above it; or only the root.
+        assert_eq!(
+            ideal(&[(0, 0.5), (1, 0.5)], &[]).unwrap(),
+            QuickCensus {
+                tiles: 2,
+                skirt_faces: 16
+            }
+        );
+        assert_eq!(ideal(&[(0, 0.5)], &[]).unwrap().tiles, 1);
+        // An ideal root over a quick tile; no quick tile at all; recovery.
+        refused(ideal(&[(1, 0.5)], &[]), "quickRegion", "0 is not quick");
+        refused(
+            ideal(&[], &[]),
+            "quickDeclaration",
+            "declares coarseMode \"ideal\" but no coarse tile is quick",
+        );
+        refused(
+            ideal(&[(0, 0.5), (1, 0.5)], &[3]),
+            "quickRegion",
+            "tile 3 declares descendantRecovery",
+        );
+        // The payload rules are the quick archive's.
+        refused(
+            ideal(&[(0, 0.5), (1, 0.5), (2, 0.)], &[]),
             "quickDeclaration",
             "leaf tile 2",
         );
@@ -1121,7 +1193,7 @@ mod tests {
                 s.payload(rank, true, rank == 2).unwrap();
             }
             s.materialize().unwrap();
-            s.quick_archive = true;
+            s.coarse_mode = Some(Mode::Quick);
             let effort = effort_for_tests();
             s.hierarchy(&effort).unwrap();
             s.record_quick(
