@@ -18,7 +18,7 @@ unit differently. Both are inside decode.mjs's declared bound.
 ## Results (2026-11-11)
 
 Inputs: `crop3.glb` (vertex colours, normals) and `tex3.glb` (89 JPEG pages)
-from the H17 crop, tiled with `--anchor 133.0584598837835 -12.33625061681309 100`
+from the H17 crop, tiled at a fixed WGS84 anchor (`--anchor LON LAT 100`)
 by the release CLI built from this branch. Each archive has 217 tiles (156 leaves).
 
 | Check | crop3 balanced | crop3 lossless | tex3 balanced | tex3 fast |

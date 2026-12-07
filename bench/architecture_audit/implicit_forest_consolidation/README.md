@@ -31,7 +31,7 @@ the same requests.
 
 Inputs: `~/.cache/rusty-tiles-evidence/h17-20261013/crop/{tex3,crop3}.glb`. Command:
 `rusty-tiles --json mesh -i <glb> -o out.3tz --profile balanced --jobs 4 --anchor
-133.0584598837835 -12.33625061681309 100`. Release binaries: develop `41af7f6e`, branch
+LON LAT 100` (a fixed WGS84 anchor). Release binaries: develop `41af7f6e`, branch
 `2e149d92` (the planner commit). These were correctness runs (measure slot 2, CPUs 0-3,16-19,
 loaded host), not timing evidence. Outputs were deleted after the checks; their SHA-256:
 

@@ -49,7 +49,7 @@ for family in FAMILIES:
         if LABEL == "candidate":
             env["RT_CODEC_CALIBRATION"] = str(dest / "calibration.jsonl")
             (dest / "calibration.jsonl").unlink(missing_ok=True)
-        cmd = ["systemd-run", "--user", "--scope", "-q", "-p", "MemoryMax=10G", "-p", "MemorySwapMax=0", "--", "chrt", "-i", "0", "nice", "-n", "19", "python3", "-I", "/home/bend/.cache/rt-scripts/measure.py", str(dest / "stdout.json"), BINARY, "--json", "mesh", "-i", str(CROPS / f"{family}.glb"), "-o", str(work / "out.3tz"), "--profile", profile, "--force", "--jobs", JOBS, "--anchor", "133.0584598837835", "-12.33625061681309", "100", "--scratchDir", str(work)]
+        cmd = ["systemd-run", "--user", "--scope", "-q", "-p", "MemoryMax=10G", "-p", "MemorySwapMax=0", "--", "chrt", "-i", "0", "nice", "-n", "19", "python3", "-I", "/home/bend/.cache/rt-scripts/measure.py", str(dest / "stdout.json"), BINARY, "--json", "mesh", "-i", str(CROPS / f"{family}.glb"), "-o", str(work / "out.3tz"), "--profile", profile, "--force", "--jobs", JOBS, "--anchor", "150.0", "-30.0", "100", "--scratchDir", str(work)]
         print("RUN", name, flush=True)
         cache_guard = os.environ.get("RT_CAMPAIGN_CACHE_GUARD") == "1"
         stop = threading.Event()

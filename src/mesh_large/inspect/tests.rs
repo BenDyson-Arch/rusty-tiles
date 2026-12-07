@@ -705,17 +705,18 @@ fn cancellation_inside_the_topology_pass_leaves_nothing() {
 #[test]
 fn placed_geojson_is_wgs84_and_the_origin_maps_to_the_anchor() {
     let anchor = crate::Cartographic {
-        lon_deg: 133.0584,
-        lat_deg: -12.3362,
+        lon_deg: 150.0,
+        lat_deg: -30.0,
         height_m: 100.,
     };
     let frame = super::Frame::Wgs84(crate::georef::root_transform(anchor, None));
     let [lon, lat] = frame.point([0., 0., 0.]);
     assert!((lon - anchor.lon_deg).abs() < 1e-9 && (lat - anchor.lat_deg).abs() < 1e-9);
-    // 100 m north (glTF -Z) is about 0.0009 degrees of latitude.
+    // 100 m north (glTF -Z) is about 0.0009 degrees of latitude: a degree of latitude is
+    // about 110,852 m at 30° S.
     let [_, north] = frame.point([0., 0., -100.]);
     assert!(
-        (north - lat - 100. / 110_574.).abs() < 2e-6,
+        (north - lat - 100. / 110_852.).abs() < 2e-6,
         "{}",
         north - lat
     );
@@ -725,8 +726,7 @@ fn placed_geojson_is_wgs84_and_the_origin_maps_to_the_anchor() {
     let result = inspect(
         request(&input, hlod::Settings::production(), 1)
             .with_placement(
-                MeshPlacement::from_parameters(Some([133.0584, -12.3362, 100.]), None, None)
-                    .unwrap(),
+                MeshPlacement::from_parameters(Some([150.0, -30.0, 100.]), None, None).unwrap(),
             )
             .with_geojson(&path),
     );
@@ -739,7 +739,7 @@ fn placed_geojson_is_wgs84_and_the_origin_maps_to_the_anchor() {
     let first = &doc["features"][0]["geometry"]["coordinates"][0][0];
     let (x, y) = (first[0].as_f64().unwrap(), first[1].as_f64().unwrap());
     assert!(
-        (x - 133.0584).abs() < 0.01 && (y + 12.3362).abs() < 0.01,
+        (x - 150.0).abs() < 0.01 && (y + 30.0).abs() < 0.01,
         "{first}"
     );
 }

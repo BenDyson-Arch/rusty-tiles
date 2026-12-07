@@ -819,7 +819,7 @@ fn payload_tampered_at_the_same_length_is_refused_while_staging() {
 #[test]
 fn root_forms_and_rigid_placement() {
     let placement = MeshPlacement::Wgs84 {
-        anchor_degrees_metres: [133.057, -12.354, 100.],
+        anchor_degrees_metres: [150.0, -30.0, 100.],
         orientation_xyzw: [0., 0., 0.258_819_045_102_520_74, 0.965_925_826_289_068_3],
         scene_offset_metres: [3., 2., -1.],
     };

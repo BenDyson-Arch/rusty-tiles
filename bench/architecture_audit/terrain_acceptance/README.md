@@ -33,7 +33,7 @@ remain unchanged.
 Fresh checks: 23 terrain units, 10 native terrain, 12 native doctor, 13 preview
 server and five Python terrain tests passed. Portable terrain (2) and doctor
 (11), native/portable all-target clippy with warnings denied, formatting and
-changelog checks passed. One 2048-square Float32 Injalak DEM run (64 cells/leaf,
+changelog checks passed. One 2048-square Float32 real DEM run (64 cells/leaf,
 internal NoData hole) used 123,204 KiB / **120.316 MiB** peak child RSS against
 512 MiB. Peak sampled file allocation was **64.387 MiB** against 2 GiB scratch;
 whole final scratch allocation including directories was 38,637,568 bytes.

@@ -21,8 +21,8 @@ H1 addresses (independent subtree-bitstream reader), validator acceptance with
 ## Real mesh (10 M triangles)
 
 Input: `mgal_detail_offset_2048.glb` (Agisoft Metashape, 9,999,999 triangles,
-89 meshes, 89 JPEG 2048 atlases), local metres offset from EPSG:3857
-E 14,812,000 / N -1,384,000 / A 100, anchored at lon 133.058460, lat -12.336251,
+89 meshes, 89 JPEG 2048 atlases), local metres offset from a fixed EPSG:3857
+origin, anchored at a fixed WGS84 longitude and latitude,
 height 100 (identity orientation, no offset). Develop's H8 refuses these atlases
 (KTX2 colour gates; `ml/h8-throughput` is not merged) and the merged validator
 refuses KTX2 leaves, so the proof input bakes each 2048 atlas into per-vertex
