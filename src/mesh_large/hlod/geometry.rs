@@ -59,7 +59,8 @@ fn interface_points(interface: &[InterfaceRow]) -> HashSet<Key> {
 #[derive(Debug)]
 pub(crate) struct Built {
     pub geometry: TileGeometry,
-    /// Per vertex: on the parent's outer interface (locked).
+    /// Per vertex: kept at its leaf-canonical decode (locked): the parent's outer interface,
+    /// and the points of passed-through point components (`Points::pass`).
     pub locked: Vec<bool>,
     /// P1's Steiner vertices (indices into `geometry.positions`): kept at their canonical
     /// decode, and their faces checked on the delivered positions
@@ -1052,7 +1053,7 @@ pub(crate) fn p1_on(
         proposal.map(|(stage, mut b)| {
             b.last_resort_stage = stage;
             b.staged = stage > 0;
-            points.pass(&mut b, *caps.last().unwrap());
+            points.pass(&mut b, caps.last().copied().unwrap_or(0));
             b
         }),
         report,
@@ -1113,7 +1114,7 @@ pub(crate) fn build_parent(
     let mut repeats = Repeats::new(reuse);
     // Every proposal carries the children's point faces before it is assessed.
     let points = Points::of(children);
-    let cap = *caps.last().unwrap();
+    let cap = caps.last().copied().unwrap_or(0);
     let assess = &mut |b: &mut Built| {
         points.pass(b, cap);
         assess(b)
@@ -1298,15 +1299,17 @@ pub(crate) fn root_candidate(
 }
 
 /// The children's point faces: faces whose corners weld onto fewer than three points and
-/// share no point with a face on three distinct points, once each (by their sorted points),
-/// in child order. `merge` drops them, so an ideal tile passes them through unchanged
-/// (`Points::pass`), as a quick tile does (`merge_with`): a point component keeps the
-/// degenerate face its leaf publishes, and its distance does not set G. A degenerate face
-/// touching the surface is not one: it goes wherever its surface goes.
+/// share no point with any of the children's faces on three distinct points, once each (by
+/// their sorted points), in child order. `merge` drops them, so an ideal tile passes them
+/// through unchanged (`Points::pass`), as a quick tile does (`merge_with`): a point
+/// component keeps the degenerate face its leaf publishes, and its distance does not set G.
+/// A degenerate face touching the surface is not one: it goes wherever its surface goes.
+/// (One touching only such a face is: `[s, s, a]` goes with `s`, `[a, a, b]` passes.)
+/// With no surface at all `merge` keeps every face, so there are none.
 pub(crate) struct Points {
     positions: Vec<[f32; 3]>,
     ells: Vec<u8>,
-    faces: Vec<[u32; 3]>,
+    faces: Vec<[usize; 3]>,
 }
 
 impl Points {
@@ -1330,7 +1333,10 @@ impl Points {
             .filter(|k| !degenerate(*k))
             .flatten()
             .collect();
-        let mut index: HashMap<Key, u32> = HashMap::default();
+        if surface.is_empty() {
+            return points;
+        }
+        let mut index: HashMap<Key, usize> = HashMap::default();
         let mut seen: HashSet<[Key; 3]> = HashSet::default();
         for c in children {
             for t in &c.triangles {
@@ -1345,7 +1351,7 @@ impl Points {
                 }
                 let face = std::array::from_fn(|i| {
                     let v = t[i] as usize;
-                    let next = points.positions.len() as u32;
+                    let next = points.positions.len();
                     let id = *index.entry(k[i]).or_insert(next);
                     if id == next {
                         points.positions.push(c.positions[v]);
@@ -1363,11 +1369,14 @@ impl Points {
         points
     }
 
-    /// Appends the point faces to an ideal proposal, as many as the cap leaves room for
-    /// (in order; S2 measures the rest). Their points are locked, so they publish at their
-    /// leaf-canonical decode, and the tile's single primitive carries them.
+    /// Appends the point faces to an ideal proposal, in order, as many as fit both under
+    /// the cap and within a quarter of it (quick stands its zero-area components in past a
+    /// quarter of its target; S2 measures the rest). Their points are locked, so they
+    /// publish at their leaf-canonical decode, and the tile's single primitive carries them.
     pub(crate) fn pass(&self, built: &mut Built, cap: usize) {
-        let room = cap.saturating_sub(built.geometry.triangles.len());
+        let room = cap
+            .saturating_sub(built.geometry.triangles.len())
+            .min(cap / 4);
         if self.faces.is_empty() || room == 0 {
             return;
         }
@@ -1375,19 +1384,28 @@ impl Points {
         let mut at: HashMap<Key, u32> = g
             .positions
             .iter()
-            .enumerate()
-            .map(|(i, p)| (key(*p), i as u32))
+            .zip(0u32..)
+            .map(|(p, i)| (key(*p), i))
             .collect();
         for f in self.faces.iter().take(room) {
-            let t = f.map(|v| {
-                let v = v as usize;
-                *at.entry(key(self.positions[v])).or_insert_with(|| {
-                    g.positions.push(self.positions[v]);
-                    g.ells.push(self.ells[v]);
-                    built.locked.push(true);
-                    (g.positions.len() - 1) as u32
-                })
-            });
+            let mut t = [0u32; 3];
+            for (o, &v) in t.iter_mut().zip(f) {
+                let k = key(self.positions[v]);
+                *o = match at.get(&k) {
+                    Some(&i) => i,
+                    None => {
+                        // A coarse tile's vertices fit u32 (at most three per capped face).
+                        let Ok(i) = u32::try_from(g.positions.len()) else {
+                            return;
+                        };
+                        g.positions.push(self.positions[v]);
+                        g.ells.push(self.ells[v]);
+                        built.locked.push(true);
+                        at.insert(k, i);
+                        i
+                    }
+                };
+            }
             g.triangles.push(t);
             g.representative.push(0);
         }
@@ -2778,6 +2796,64 @@ mod tests {
             positions,
             triangles,
         }
+    }
+
+    fn tile(positions: Vec<[f32; 3]>, triangles: Vec<[u32; 3]>) -> TileGeometry {
+        TileGeometry {
+            key: TileKey {
+                first: 0,
+                end: 1,
+                depth: 0,
+                leaf_begin: 0,
+                leaf_end: 1,
+            },
+            ells: vec![0; positions.len()],
+            positions,
+            representative: vec![0; triangles.len()],
+            triangles,
+            primitives: Vec::new(),
+            interface: Vec::new(),
+            geometric_error: 0.,
+            published_error: 0.,
+            surface_error: 0.,
+            decoded_override: Vec::new(),
+            texture: Default::default(),
+            quick: false,
+            lease: None,
+        }
+    }
+
+    /// Point components: the degenerate faces sharing no point with a face on three
+    /// distinct points, once each by their points across children. A needle on the surface
+    /// is not one; a face touching only that needle is. With no surface at all (where
+    /// `merge` keeps every face) there are none, so nothing is published twice.
+    #[test]
+    fn point_components_are_the_degenerate_faces_off_the_surface() {
+        let far = [9., 9., 9.];
+        let a = tile(
+            vec![
+                [0., 0., 0.],
+                [1., 0., 0.],
+                [0., 0., 1.],
+                [0.5, 1., 0.5],
+                [0.5, 2., 0.5],
+                far,
+            ],
+            vec![[0, 1, 2], [0, 0, 3], [3, 3, 4], [5, 5, 5], [5, 5, 5]],
+        );
+        let b = || tile(vec![far], vec![[0, 0, 0]]);
+        let points = Points::of(&[a, b()]);
+        let faces: Vec<[[f32; 3]; 3]> = points
+            .faces
+            .iter()
+            .map(|f| f.map(|v| points.positions[v]))
+            .collect();
+        assert_eq!(
+            faces,
+            vec![[[0.5, 1., 0.5], [0.5, 1., 0.5], [0.5, 2., 0.5]], [far; 3]]
+        );
+        assert_eq!(points.positions.len(), 3);
+        assert!(Points::of(&[b(), b()]).faces.is_empty());
     }
 
     #[test]

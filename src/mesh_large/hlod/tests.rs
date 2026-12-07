@@ -7619,10 +7619,12 @@ fn far_point_and_line_components_do_not_set_coarse_g() {
 }
 
 /// Tiny islands above a grid, each joined to it by a degenerate source triangle (a needle
-/// with a repeated corner, which leaves publish), with the ideal build refused at depth 3:
-/// the needles touch the surface, so no tile passes them through; the stalled cell and its
-/// ancestors fall back to quick, whose drops are counted over faces on three distinct
-/// points as the validator recounts them, and the mixed archive validates.
+/// with a repeated corner, which leaves publish), with the ideal build refused at depth 3.
+/// The needles touch the surface, so they are not point components
+/// (`geometry::tests::point_components_are_the_degenerate_faces_off_the_surface`). The
+/// stalled cell and its ancestors fall back to quick, whose drops are counted over faces on
+/// three distinct points as the validator recounts them, and the mixed archive, ideal
+/// tiles with needles below quick ones, validates.
 #[test]
 fn islands_beside_degenerate_needles_validate_in_a_mixed_archive() {
     let work = tempfile::tempdir().unwrap();

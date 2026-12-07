@@ -482,7 +482,8 @@ pub(crate) struct Declarations {
     pub quick: Option<(u32, f64)>,
 }
 
-/// Encode `tile` (its `locked` vertices on the outer interface) at its tile depth, at
+/// Encode `tile` (its `locked` vertices kept at their leaf-canonical decode: the outer
+/// interface and any passed-through point components) at its tile depth, at
 /// `positions` with `appearance`.
 pub(crate) fn encode(
     tile: &TileGeometry,
