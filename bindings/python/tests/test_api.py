@@ -899,7 +899,8 @@ class WheelAPI(unittest.TestCase):
 
     def test_tiler_documented_signatures_name_only_installed_parameters(self):
         installed = set(inspect.signature(rusty_tiles.mesh_to_tileset).parameters)
-        documented = {"input", "output", "profile", "jobs", "scratch_dir", "memory_budget_bytes",
+        documented = {"input", "output", "profile", "coarse_mode", "jobs", "scratch_dir",
+                      "memory_budget_bytes",
                       "anchor", "orientation_xyzw", "scene_offset", "source_crs", "source_axes",
                       "source_offset", "source_offset_file", "height_offset", "bbox", "polygon",
                       "weld_epsilon", "join_primitives", "force", "callback",

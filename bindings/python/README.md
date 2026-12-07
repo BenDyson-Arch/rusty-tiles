@@ -85,6 +85,13 @@ metres (default 0), with the CLI's rules. `source_crs=None` or `"local"` keeps
 local input. There is no CRS inference, geoid adjustment, texture-format
 selector or coarse-tile tuning.
 
+`coarse_mode="ideal"` (the default) or `"quick"` selects how coarse tiles are
+built, as the CLI's `--coarseMode` does: ideal keeps exact shared borders
+between coarse tiles and falls back to quick where it cannot, quick builds every
+coarse tile from its children's surfaces and skirts the gaps. See
+[coarse levels](https://github.com/BenDyson-Arch/rusty-tiles/blob/main/docs/MESH.md#coarse-levels-hlod).
+Any other value raises `InvalidRequestError` before any output.
+
 `bbox=(minx, miny, maxx, maxy)` or `polygon=path` (a GeoJSON Polygon or
 MultiPolygon file, holes allowed, even-odd rule) bakes only the triangles whose
 centroid lies inside, as the CLI's `--bbox` and `--polygon` do. The region is

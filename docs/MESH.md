@@ -1692,6 +1692,9 @@ follow the CLI's rules:
   [weld the source](#weld-the-source) as `--weld-epsilon` and
   `--join-primitives` do; `report["weld"]` states the result and the callback
   receives the `capture_weld` step. `inspect_mesh` takes them too.
+- `coarse_mode` is `"ideal"` (the default) or `"quick"`, as `--coarseMode`
+  selects how [coarse tiles](#coarse-levels-hlod) are built; any other value
+  raises `InvalidRequestError` before any output.
 - `jobs=None` means auto; a positive integer is a maximum. Booleans and
   non-integer worker counts are rejected.
 - `memory_budget_bytes` is the [memory budget](#memory-budget): a positive
