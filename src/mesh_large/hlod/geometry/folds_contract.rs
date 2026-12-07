@@ -58,16 +58,33 @@ impl Source {
         if positions.len() != mapping_by_vertex.len() {
             return source;
         }
+        // Chords some vertex is contracted onto: each stands for an arc of two or more edges.
+        let contracted: HashSet<Edge> = mapping_by_vertex
+            .iter()
+            .filter_map(|&m| label(m).map(|(edge, _)| edge))
+            .collect();
         let mut required: HashMap<_, _> = parent_interface
             .iter()
             .filter(|r| !r.is_vertex())
             .map(|r| (r.a.min(r.b), r.a.max(r.b)))
-            // A literal input edge already has trusted directional counts.
-            .filter(|edge| !source.edges.contains_key(edge))
+            // A literal input edge already has trusted directional counts, unless the chord
+            // stands for a longer arc: then the edge is interior (an ear's base, the arc
+            // a-m-b running around it). Its own counts would license the direction of a
+            // face beyond it (a reversed twin) that no arc edge has, which validation
+            // refuses (`interfaceWinding`, chord direction not witnessed along its source
+            // arc). Only the complete arc licenses such a chord, below.
+            .filter(|edge| !source.edges.contains_key(edge) || contracted.contains(edge))
             .map(|edge| (edge, true))
             .collect();
+        drop(contracted);
         if required.is_empty() {
             return source;
+        }
+        for r in parent_interface.iter().filter(|r| !r.is_vertex()) {
+            let chord = (r.a.min(r.b), r.a.max(r.b));
+            if required.contains_key(&chord) {
+                source.edges.remove(&chord);
+            }
         }
         // Store only indices here: the cached mapping tuples stay in the caller's
         // vertex array instead of being copied into every hash-table bucket.
@@ -239,6 +256,73 @@ mod tests {
     /// breaks that arc's exterior path, so the chord loses its licence in both directions.
     /// Only rows an outside holder shares are witnesses (`leaves`); with them the
     /// single source direction is restored, and removing a real exterior step still fails.
+    /// A required chord whose endpoints an input face already joins (the base of an ear
+    /// a-m-b) is licensed by its arc, not by that edge's counts. Here the arc is one way
+    /// only and the base carries a face and its reversed twin: on develop the base's
+    /// literal [1, 1] licensed the twin pair on the chord, which validation refuses as a
+    /// chord direction not witnessed along its source arc.
+    #[test]
+    fn an_ear_base_on_a_required_chord_is_licensed_by_its_arc() {
+        let (mut p, mut triangles, previous, mut mapping) = chain(&[[1, 0]; 2]);
+        let chord = (key(p[0]).min(key(p[2])), key(p[0]).max(key(p[2])));
+        let parent = [InterfaceRow::new(0, chord.0, chord.1, 0, 1)];
+        let arc = Source::for_contraction(&p, &triangles, &parent, &previous, [0, 0], &mapping)
+            .edges[&chord];
+        let w = p.len() as u32;
+        p.push([1., -1., 0.]);
+        mapping.push(None);
+        let pair = [[0, 2, w], [2, 0, w]];
+        triangles.extend(pair);
+        assert_eq!(Source::new(&p, &triangles).edges[&chord], [1, 1]);
+        let source = Source::for_contraction(&p, &triangles, &parent, &previous, [0, 0], &mapping);
+        assert_eq!(source.edges[&chord], arc);
+        assert!(source.violations(&p, &pair).iter().any(|v| *v));
+        // The base face that runs like the arc stays licensed.
+        let along = usize::from(key(p[0]) > key(p[2]));
+        let single = if arc[along] > 0 { pair[0] } else { pair[1] };
+        assert!(!source.violations(&p, &[single]).iter().any(|v| *v));
+        // A chord that is itself an exterior child edge (an arc of one edge) keeps its
+        // literal counts.
+        let (p, triangles, previous, mapping) = chain(&[[2, 1]]);
+        let edge = (key(p[0]).min(key(p[1])), key(p[0]).max(key(p[1])));
+        let parent = [InterfaceRow::new(0, edge.0, edge.1, 0, 1)];
+        let source = Source::for_contraction(&p, &triangles, &parent, &previous, [0, 0], &mapping);
+        assert_eq!(
+            source.edges[&edge],
+            Source::new(&p, &triangles).edges[&edge]
+        );
+    }
+
+    /// An arc whose two edges run opposite ways (the inside flips at its middle vertex)
+    /// licenses its chord neither way, [0, 0]. Its seam owner at a last resort (N1 and up)
+    /// must not take that for a new segment: on develop the ownership exemption admitted a
+    /// face on the chord, which validation refuses (chord direction not witnessed along its
+    /// source arc, allowed 0).
+    #[test]
+    fn an_owned_chord_whose_arc_runs_both_ways_is_refused() {
+        let (mut p, triangles, previous, mut mapping) = chain(&[[1, 0], [0, 1]]);
+        let chord = (key(p[0]).min(key(p[2])), key(p[0]).max(key(p[2])));
+        let parent = [InterfaceRow::new(0, chord.0, chord.1, 0, 1)];
+        let w = p.len() as u32;
+        p.push([1., 0., 5.]);
+        mapping.push(None);
+        let owner = super::super::Policy {
+            least: [chord.0, chord.1].into_iter().collect(),
+            greatest: [chord.0, chord.1].into_iter().collect(),
+            folds: true,
+        };
+        assert!(owner.owns_segment(chord.0, chord.1));
+        let source = Source::for_contraction(&p, &triangles, &parent, &previous, [0, 0], &mapping)
+            .with_policy(owner);
+        assert_eq!(source.edges[&chord], [0, 0]);
+        for face in [[0, 2, w], [2, 0, w]] {
+            assert!(
+                source.violations(&p, &[face]).iter().any(|v| *v),
+                "{face:?}"
+            );
+        }
+    }
+
     #[test]
     fn contraction_path_ignores_internal_child_seams() {
         let (p, triangles, mut previous, mapping) = chain(&[[1, 0]; 3]);

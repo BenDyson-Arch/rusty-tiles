@@ -258,7 +258,7 @@ pub struct OmissionForecast {
     pub method: &'static str,
     pub high_load: f64,
     pub elevated_load: f64,
-    /// `built`, `recovered` (from a bounded frontier) or `omitted`.
+    /// `built` or `omitted` (in ideal mode, built quick above a predicted fallback).
     pub root: &'static str,
     pub predicted_omitted: u64,
     pub predicted_sources: u64,
@@ -431,8 +431,7 @@ fn summary_lines(r: &InspectReport, geojson: Option<&Path>) -> Vec<String> {
         let elevated: u64 = f.by_depth.iter().map(|d| d.risk_elevated).sum();
         let root = match f.root {
             "built" => "low risk",
-            "recovered" => "rebuilt from its frontier",
-            _ => "at risk",
+            _ => "at risk (quick in ideal mode)",
         };
         lines.push(format!(
             "bake view: {} open edges after the lattice weld; {} coarse cells over {} leaves, \
@@ -444,7 +443,8 @@ fn summary_lines(r: &InspectReport, geojson: Option<&Path>) -> Vec<String> {
         ));
         lines.push(format!(
             "omission risk (an estimate, not a bake): {} high and {} elevated of {} coarse \
-             cells, root {root}; certain omissions (contract past the cap): {}",
+             cells, root {root}; certain omissions (contract past the cap; quick fallbacks in \
+             ideal mode): {}",
             thousands(high),
             thousands(elevated),
             thousands(tree.coarse_cells),
@@ -1592,7 +1592,6 @@ fn summarize(cells: &[CellForecast], height: u32) -> OmissionForecast {
         .find(|c| c.depth == 0)
         .map_or("built", |c| match c.outcome {
             Outcome::Built => "built",
-            Outcome::Recovered => "recovered",
             Outcome::Source | Outcome::Descendant => "omitted",
         });
     let mut top: Vec<&CellForecast> = cells
@@ -1612,7 +1611,8 @@ fn summarize(cells: &[CellForecast], height: u32) -> OmissionForecast {
         estimate: true,
         note: "An estimate from border and open-boundary density against the triangle cap, \
                not a bake; only `certain` sources are certain. Omission propagates to every \
-               ancestor unless the root recovers from a bounded frontier.",
+               ancestor. In ideal mode the bake builds these cells quick instead: each \
+               predicted source falls back to quick, and every cell above it is quick.",
         method: "load = (children's contract points + open edges on loops crossing the cell \
                  border, resampled at the children's capped resolution) / cap",
         high_load: forecast::HIGH_LOAD,

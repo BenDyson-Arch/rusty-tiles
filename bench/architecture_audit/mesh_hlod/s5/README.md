@@ -50,6 +50,45 @@ and weights. Two gaps remain: their candidate counts differ (a grid natively, a 
 so their incomplete tiles can differ near the budget; and native also bounds each tile's
 workspace (about 28,600 face entries), where the oracle has no bound.
 
+Quick coarse tiles (`mesh --coarseMode quick`, 2026-12-02; review follow-ups 2026-12-03):
+`quick.py` binds each payload's `asset.extras.rustyTiles.coarse` declaration to the root
+tileset's `coarseMode: "quick"` and refuses `quickDeclaration` (a tileset mode other than
+"quick", a payload declaration without it, shape and repeated fields, `1 <= surfaceTriangles
+<=` faces, leaves by native's rule of no content below, disagreeing payloads, and any
+undeclared coarse content tile under the tileset declaration), `quickSkirt` (L above
+2 G (1 + 2^-20) + 4 ulp32(M), skirt faces with L = 0, a skirt face with zero or three surface
+corners, two that are not an open edge run in reverse, one off every open edge, a bottom
+beyond the same reach of every open vertex within four open edges of the face's surface
+corners, decided exactly in the decoded frame with keys from the placed, common-frame
+faces as native's) and `quickRegion` (a nearest content ancestor that is not quick, or
+any descendantRecovery on or above a quick tile). Only a quick payload's surface faces
+enter the census store, so every later family reads its surface; its border arcs, seam
+owner and S1b audit join are skipped. `quickUncoveredBorderEdges` is report-only.
+`quick_controls.py` pins valid quick archives (the skirt removed or doubled, the producer's
+fan skirt, nested, an uncovered border edge, a node transform, three primitives, a
+translated tile frame where payload-frame and placed keys differ, an external tileset, an
+implicit subtree), the all-ideal border failure and the attacks that declare it quick, and
+refusal mutants for every rule plus `triangleCap` over surface and skirt together. Native
+`interfaceCensus.quickTiles`, `quickSkirtFaces` and `quickUncoveredBorderEdges` must equal
+the oracle's.
+
+Mixed archives (ideal mode's fallback, 2026-12-06): the tileset may declare
+`coarseMode: "ideal"`, which admits quick tiles in an upward-closed region (the same
+nearest-content-ancestor rule) of at least one tile; the all-quick rule binds `"quick"` only.
+Any `descendantRecovery` payload in an archive declaring either mode is refused
+(`quickRegion`). `quick_controls.py` adds a mixed archive (two ideal tiles, a quick sibling
+and a quick root), the same without the sibling's skirt (both reports equal outside the quick
+census and timings), an all-quick `"ideal"` archive, and refusals: an ideal parent over the
+quick sibling, `"ideal"` with no quick tile, the undeclared and `"mixed"` modes, recovery on
+an ideal tile, and the ideal tile beside the quick sibling with a dropped or moved border
+vertex (its own exact-seam families).
+With the S1b sidecar, a quick tile's audit record (when the producer writes one for its single
+payload) is bound to the tile like an ideal tile's (leaf interval, G, depth) and read for its
+logical depth only (`borders.Audit.depths`), never its contract: without it, leaves under a
+quick region had no proven depth, so an ideal neighbour contracting a vertex they share was
+refused `terminalBorderLock` where native, which locks by tree position, admits it. Seen on a
+small fallback terrain bake (2026-12-06); no digested control covers it yet.
+
 D11 border relief (A1, 2026-10-30): `relief.py` re-derives every declared relief step
 from source incidence alone, in IEEE double like the producer:
 - the shared border graph per depth;
@@ -376,6 +415,12 @@ every edge of the arc. Directed incidences are counted, never reduced to a mask
 those faces matched, one to one, to a descendant source face running the same way
 on every source edge it stands for, with its third corner on the same side of the
 edge (exact acute wedge): a count of unrelated pages licenses nothing (review 2).
+An edge no descendant leaf holds and the tile's own border does not contract may be a
+descendant's delivered chord kept inside the tile (siblings contract their shared arc
+and their parent holds both sides). It stands for that chord's arc: every arc a
+descendant delivers it for must back it in this way, and one must exist. Both
+validators decide it once every tile's arcs are derived (native: as the descendant's
+border is derived in the preorder replay).
 Without that correspondence it keeps the other direction and its same-direction
 faces lie on distinct sides: the exact sign of |d|^2 (u.w) - (u.d)(w.d) (d the
 edge, u and w towards the third corners) is never positive, so no acute wedge, and
@@ -445,9 +490,12 @@ frontier (with multiplicity) are compared exactly; logical depths must be intege
 (`borderAudit`). `--producer-report` compares the run report's sidecar hash and
 bytes.
 
-`border_controls.py` builds a literal two-cell fixture with an honest sidecar: 13
-positives and 46 named mutants, including every review-1, -2 and -3 reproducer (geometry: both validators where the archive shows
-it; sidecar lies and topology receipts: oracle, while native passes). Review 4's
+`border_controls.py` builds a literal two-cell fixture with an honest sidecar: 16
+positives and 57 named mutants, including every review-1, -2 and -3 reproducer (geometry: both validators where the archive shows
+it; sidecar lies and topology receipts: oracle, while native passes). `chord-inside`
+gives the two cells a content parent holding their contracted arc's chord inside it,
+with a closed two-page book on every arc edge; `-extra` adds a page on the chord and
+`-undelivered` has the parent contract the arc itself (both `interfaceWinding`). Review 4's
 kernel witnesses run first: the two-triangle grid whose float early-out
 under-reported the exact maximum, and 1,024- and 8,192-face fans whose domain
 flood must stay linear and charged. Also run is a contracted bump sheet, baked by

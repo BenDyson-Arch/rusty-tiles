@@ -54,7 +54,7 @@ pub use mesh_archive::{
     ModelManifestResult, ModelReport, ModelWrapRequest, ModelWrapResult,
 };
 pub use mesh_large::{
-    inspect_mesh, mesh_to_tileset, parse_memory_budget, BudgetSource, DeclaredTile,
+    inspect_mesh, mesh_to_tileset, parse_memory_budget, BudgetSource, CoarseMode, DeclaredTile,
     HlodDiagnostics, HlodMemoryPlan, InspectDiagnostics, InspectReport, InspectRequest,
     InspectResult, MemoryBudget, MemoryDiagnostics, MeshSourceCrs, MeshSourceCrsReport, MeshSubset,
     MeshSubsetReport, MeshWeld, MeshWeldReport, RepeatReuse, StorageDiagnostics, TilerDiagnostics,

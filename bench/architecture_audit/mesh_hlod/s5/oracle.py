@@ -337,6 +337,8 @@ def audit(root,expected,*,scratch=None,work_limit=300_000_000,coordinate_frame='
         except ValueError:
             conversion=None
         texture_declared=texture_error.declaration(doc,require,conversion)
+        import quick
+        quick_mode=quick.archive_mode(doc,require)
         g=doc.get('geometricError')
         require(type(g) in (int,float) and math.isfinite(g) and g>=0,'geometricErrorFinite','tileset G')
         for name in {name for t in tiles for name in t.get('external_uris',[])}:
@@ -361,6 +363,12 @@ def audit(root,expected,*,scratch=None,work_limit=300_000_000,coordinate_frame='
             t['relative']=multiply(parent['relative'],t['node'].get('transform',IDENTITY)) if parent else IDENTITY
             require(type(g) in (int,float) and math.isfinite(g) and g>=0,'geometricErrorFinite',str(g))
             require(g <= (parent['g'] if parent else doc['geometricError'])+1e-8,'geometricErrorOrder',str(g))
+        # Quick coarse tiles (quick.py): declarations resolved once per tile; only their
+        # surface faces enter the store.
+        quick_tiles=quick.declarations(tiles,archive,require,quick_mode)
+        for t in tiles:
+            if int(t['id']) in quick_tiles:
+                t['quick']=quick_tiles[int(t['id'])];t['skirtFaces']=0;t['quickExtent']=0.0;t['covered']=set()
         yup=[1,0,0,0,0,0,1,0,0,-1,0,0,0,0,0,1]
         # An identity placement is exact; avoid inverse/multiply cancellation in
         # the overwhelmingly common root-only placement case.
@@ -390,6 +398,8 @@ def audit(root,expected,*,scratch=None,work_limit=300_000_000,coordinate_frame='
                     require(len(faces)<=1_000_000,'oracleWorkLimit','one payload exceeds 1,000,000 faces')
                     # D1's hard cap, per payload, from this decoder's own faces.
                     require(len(faces)<=8192,'triangleCap',f'{uri} publishes {len(faces)} triangles, above the hard 8192')
+                    # The skirt is measured in the decoded frame, before placement.
+                    local=[dict(xyz=[list(p) for p in f['xyz']]) for f in faces] if 'quick' in t else None
                     for f in faces:
                         structural_face(f)
                         transform_face(f,matrix)
@@ -408,7 +418,16 @@ def audit(root,expected,*,scratch=None,work_limit=300_000_000,coordinate_frame='
                     elif texture_declared is not texture_error.FAST:
                         area,texels=texture_error.measure(data,faces,require)
                         t['texture'][0]+=area;t['texture'][1]+=texels
+                    if 'quick' in t:
+                        n,length=t['quick']
+                        # Keys from the placed faces (the store's), distances in `local`.
+                        count,extent,covered=quick.skirt(local,faces,n,length,require)
+                        t['skirtFaces']+=count;t['covered']|=covered
+                        t['quickExtent']=max(t['quickExtent'],extent)
+                        faces=faces[:n]
                     store.put_faces(int(t['id']),faces)
+                if 'quick' in t:
+                    quick.bound(t,require)
                 if not t['children']:
                     # Empty terminal availability cells contain no rendered
                     # source. Exact global multiplicity below decides coverage.
@@ -435,6 +454,10 @@ def audit(root,expected,*,scratch=None,work_limit=300_000_000,coordinate_frame='
                 byStage=[sum(1 for s,_,_ in store.last_resort.values() if s==k) for k in (0,1,2,3)],
                 foldFaces=sum(f for _,f,_ in store.last_resort.values()))
             result['chainLeaves']=chain_leaves
+            if quick_tiles:
+                result['quickTiles']=len(quick_tiles)
+                result['quickSkirtFaces']=sum(t.get('skirtFaces',0) for t in tiles)
+                result['quickUncoveredBorderEdges']=quick.uncovered(store,tiles)
             from winding import inspect as inspect_winding
             result['winding']=inspect_winding(store,tiles,require)
             from seam_diagnostic import inspect_open_edges

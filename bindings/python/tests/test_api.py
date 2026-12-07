@@ -476,6 +476,14 @@ class WheelAPI(unittest.TestCase):
         self.assertEqual(a.report, b.report)
         self.assertEqual(list(scratch.iterdir()), [])
         self.assertGreaterEqual(b.diagnostics["leaf_delivery"]["jobs"], 1)
+        self.assertEqual(a.report["coarse_mode"], "ideal")
+        quick = rusty_tiles.mesh_to_tileset(
+            source, self.root / "quick.3tz", jobs=1, coarse_mode="quick",
+        )
+        self.assertEqual(quick.report["coarse_mode"], "quick")
+        with self.assertRaises(rusty_tiles.InvalidRequestError):
+            rusty_tiles.mesh_to_tileset(source, self.root / "bad-mode.3tz", coarse_mode="fast")
+        self.assertFalse((self.root / "bad-mode.3tz").exists())
 
     def test_tiler_source_crs_matches_the_cli_contract(self):
         source = self.root / "projected.glb"
@@ -891,7 +899,8 @@ class WheelAPI(unittest.TestCase):
 
     def test_tiler_documented_signatures_name_only_installed_parameters(self):
         installed = set(inspect.signature(rusty_tiles.mesh_to_tileset).parameters)
-        documented = {"input", "output", "profile", "jobs", "scratch_dir", "memory_budget_bytes",
+        documented = {"input", "output", "profile", "coarse_mode", "jobs", "scratch_dir",
+                      "memory_budget_bytes",
                       "anchor", "orientation_xyzw", "scene_offset", "source_crs", "source_axes",
                       "source_offset", "source_offset_file", "height_offset", "bbox", "polygon",
                       "weld_epsilon", "join_primitives", "force", "callback",

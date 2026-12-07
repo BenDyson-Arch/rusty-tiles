@@ -41,6 +41,7 @@ mod bulk;
 mod crossings;
 pub(crate) use crossings::CoarseCrossings;
 mod drops;
+mod quick;
 pub(super) mod recovery;
 mod replay;
 #[cfg(test)]
@@ -550,23 +551,32 @@ fn point_key(p: Point) -> [u64; 3] {
     p.map(|v| if v == 0. { 0 } else { v.to_bits() })
 }
 
+/// A replay's projected document, binary chunk, work meter and quick declaration.
+type ReplayDocument<'a> = (Value, &'a [u8], identity::Work, Option<quick::Quick>);
+/// `coarse`: also read the payload's quick declaration (admitted at ingest), charged only
+/// when present.
 fn replay_document(
     bytes: &[u8],
     cap: usize,
     budget: Budget,
     base: u64,
-) -> Result<(Value, &[u8], identity::Work), Error> {
+    coarse: bool,
+) -> Result<ReplayDocument<'_>, Error> {
     let length = u32::from_le_bytes(identity::slice(bytes, 12, 4)?.try_into().unwrap()) as usize;
     let mut work = identity::Work::new(budget, base, cap);
     work.charge(length.div_ceil(4))?;
     let raw: &RawValue = serde_json::from_slice(identity::slice(bytes, 20, length)?)?;
+    let quick = if coarse { quick::declared(raw)? } else { None };
+    if quick.is_some() {
+        work.charge(length.saturating_mul(recovery::JSON_BYTE_UNITS))?;
+    }
     let doc = identity::project(raw, "doc")?;
     let bin = identity::slice(
         bytes,
         28 + length,
         u32::from_le_bytes(identity::slice(bytes, 20 + length, 4)?.try_into().unwrap()) as usize,
     )?;
-    Ok((doc, bin, work))
+    Ok((doc, bin, work, quick))
 }
 
 // Interface canonicalization is f32. Original alias identity deliberately keeps
@@ -706,6 +716,8 @@ struct Surface {
     inverted_faces: u64,
     /// Why some primitive's NORMAL was not compared ([`normal_skip`] bits, OR'd).
     normal_skips: u8,
+    /// A quick payload's skirt facts (`quick`): absent on every other payload.
+    quick: Option<quick::Facts>,
 }
 impl Surface {
     fn reserve(&self, bytes: usize, cap: usize) -> Result<(), Error> {
@@ -747,6 +759,13 @@ impl Surface {
         add_count(&mut self.normal_faces, other.normal_faces)?;
         add_count(&mut self.inverted_faces, other.inverted_faces)?;
         self.normal_skips |= other.normal_skips;
+        if let Some(facts) = other.quick {
+            self.reserve(facts.covered.len().saturating_mul(24), cap)?;
+            match &mut self.quick {
+                Some(mine) => mine.merge(facts),
+                None => self.quick = Some(facts),
+            }
+        }
         add_count(&mut self.triangles, other.triangles)
     }
     fn triangle(
@@ -830,6 +849,11 @@ pub(super) struct DecodedInterfaceCensus {
     pub(super) coarse_normals: CoarseNormals,
     /// Coarse self-intersections (#420), when requested: reported, never a failure.
     pub(super) coarse_crossings: Option<crossings::CoarseCrossings>,
+    /// Quick coarse tiles and their skirt faces (`quick`), and the open surface edges of
+    /// quick tiles between two border keys that no skirt face hangs under (report-only).
+    pub(super) quick_tiles: u64,
+    pub(super) quick_skirt_faces: u64,
+    pub(super) quick_uncovered_border_edges: u64,
 }
 /// Coarse tiles publishing NORMAL, and those with faces some corner NORMAL of which points
 /// more than 90° from the face (the face is shaded against its own winding), by cell depth.
@@ -1062,7 +1086,9 @@ fn replay_surface_free(
 ) -> Result<(Surface, u64), Error> {
     replay_units(bytes, frame, cap, budget, 0, normals)
 }
-/// The replayed surface and the work units of its document, charged from `base`.
+/// The replayed surface and the work units of its document, charged from `base`. The
+/// coarse pass (`normals`) also replays a quick payload's surface faces alone and checks its
+/// skirt faces against them (`quick`).
 fn replay_units(
     bytes: &[u8],
     frame: Matrix,
@@ -1071,7 +1097,8 @@ fn replay_units(
     base: u64,
     normals: bool,
 ) -> Result<(Surface, u64), Error> {
-    let (doc, bin, mut work) = replay_document(bytes, cap, budget, base)?;
+    let (doc, bin, mut work, quick) = replay_document(bytes, cap, budget, base, normals)?;
+    let mut skirt = quick.map(quick::Skirt::new);
     let nodes = doc["nodes"]
         .as_array()
         .ok_or_else(|| bad("interfaceSegments", "missing replay nodes"))?;
@@ -1125,6 +1152,7 @@ fn replay_units(
                 };
                 for corner in (0..count).step_by(3) {
                     let mut xyz = [[0.; 3]; 3];
+                    let mut local = [[0.; 3]; 3];
                     let mut ids = [0; 3];
                     for (j, p) in xyz.iter_mut().enumerate() {
                         let id = match &indices {
@@ -1133,8 +1161,14 @@ fn replay_units(
                         };
                         ids[j] = id;
                         // Preserve scene-then-reference f64 evaluation order.
-                        *p = point(frame, positions.position(id, m)?);
+                        local[j] = positions.position(id, m)?;
+                        *p = point(frame, local[j]);
                         finite(p)?;
+                    }
+                    if let Some(skirt) = &mut skirt {
+                        if skirt.face(xyz, local, &mut work)? {
+                            continue;
+                        }
                     }
                     surface.triangle(xyz, &mut work, cap)?;
                     if let Some((n, cof)) = &normal {
@@ -1156,6 +1190,9 @@ fn replay_units(
         if let Some(children) = node["children"].as_array() {
             stack.push((children.as_slice(), 0, m));
         }
+    }
+    if let Some(skirt) = skirt {
+        surface.quick = Some(skirt.check(&surface, &mut work)?);
     }
     Ok((surface, work.used))
 }
@@ -1245,6 +1282,10 @@ pub(super) struct Store {
     pool: replay::Pool,
     /// Count coarse self-intersections (#420, opt-in).
     crossings: bool,
+    /// Payloads declaring a quick coarse tile (`quick`); none leaves every quick pass out.
+    quick_payloads: u64,
+    /// The tileset's `rustyTiles.coarseMode`; only under it may a payload declare `coarse`.
+    coarse_mode: Option<quick::Mode>,
 }
 /// The sizes of one store, from the validation's memory plan (#342).
 #[derive(Clone, Copy, Debug)]
@@ -1303,6 +1344,8 @@ impl Store {
             pool: replay::Pool::new(resources.workers, resources.window_bytes),
             resources,
             crossings: false,
+            quick_payloads: 0,
+            coarse_mode: None,
         })
     }
     /// Also count coarse self-intersections (`interfaceCensus.coarseCrossings`).
@@ -1604,6 +1647,7 @@ impl Store {
                 )
                 .map_err(sql)?;
         }
+        let quick = quick::declared(raw)?;
         let dropped = declared_drops(raw)?;
         if dropped > 0 {
             self.connection
@@ -1823,6 +1867,11 @@ impl Store {
                 "original triangle table has unreferenced rows",
             ));
         }
+        if let Some(q) = quick {
+            quick::admit(q, triangles)?;
+            work.charge(raw.get().len().saturating_mul(recovery::JSON_BYTE_UNITS))?;
+            self.record_quick(rank, q)?;
+        }
         // One row per original vertex in the payload frame, contiguous per payload;
         // placement is applied by the alias pass.
         for (&(source, vertex), p) in &originals {
@@ -2024,6 +2073,8 @@ impl Store {
         };
         effort.ticks.pass()?;
         self.triangle_cap(&mut census)?;
+        let quick = self.resolve_quick(effort)?;
+        (census.quick_tiles, census.quick_skirt_faces) = (quick.tiles, quick.skirt_faces);
         effort.ticks.pass()?;
         if let texture::Declaration::Rule(rule) = self.texture {
             (census.texture_refinable_tiles, census.texture_bound_tiles) =
@@ -3083,6 +3134,8 @@ impl Store {
             replay::Lookahead::new(self, &self.pool, ahead_rows.as_mut(), (1, 2), effort, true);
         let mut rows = query.query([]).map_err(sql)?;
         let mut current: Option<(i64, Surface)> = None;
+        // Edge multiplicities resolved by a descendant's delivered chord (`borders::Deferred`).
+        let mut deferred = borders::Deferred::default();
         loop {
             let row = rows.next().map_err(sql)?;
             let tile: Option<i64> = row.map(|r| r.get(0)).transpose().map_err(sql)?;
@@ -3099,7 +3152,23 @@ impl Store {
                         let bytes: Vec<u8> = f.iter().flat_map(|p| point_bytes(*p)).collect();
                         face.execute(params![tile, bytes]).map_err(sql)?;
                     }
-                    let (contracted, shared) = self.border(tile, &surface, images, effort)?;
+                    // A quick tile has no border contract: no border check, no border images
+                    // for the pairwise depth rules, no seam owner and no contracted arcs.
+                    // Its skirt length is bounded and its uncovered border edges counted.
+                    let quick = match self.quick_skirt(tile, effort)? {
+                        Some(length) => {
+                            census.quick_uncovered_border_edges = census
+                                .quick_uncovered_border_edges
+                                .saturating_add(self.quick_tile(tile, length, &surface, effort)?);
+                            true
+                        }
+                        None => false,
+                    };
+                    let (contracted, shared) = if quick {
+                        Default::default()
+                    } else {
+                        self.border(tile, &surface, images, effort)?
+                    };
                     // A2: a declared tile holds exactly its declared fold faces. Folds are
                     // admitted from stage 2, and in a declared tile above such a stage
                     // (it keeps them as input); otherwise every fold needs source.
@@ -3138,10 +3207,13 @@ impl Store {
                             &format!("stage 0 declares folds without a declared fold stage below: tile={tile}"),
                         ));
                     }
+                    self.resolve(tile, &contracted, &mut deferred, effort)?;
                     if !(stage >= 2 || (stored > 0 && below)) {
-                        self.equal_directions(tile, &surface, &contracted, effort)?;
+                        self.equal_directions(tile, &surface, &contracted, &mut deferred, effort)?;
                     }
-                    self.seam_owner(tile, &surface, &contracted, &shared, effort)?;
+                    if !quick {
+                        self.seam_owner(tile, &surface, &contracted, &shared, effort)?;
+                    }
                     self.coarse_normals(tile, &surface, &mut census.coarse_normals, effort)?;
                     for path in contracted.values() {
                         add_count(&mut census.contracted_border_arcs, 1)?;
@@ -3168,7 +3240,7 @@ impl Store {
                 None => current = Some((tile, surface)),
             }
         }
-        Ok(())
+        deferred.finish()
     }
 }
 
@@ -3420,7 +3492,7 @@ mod tests {
         let doc = serde_json::json!({"asset":{"version":"2.0"},"scene":0,"scenes":[{"nodes":[0]}],"nodes":[{"mesh":0}],"meshes":[{"primitives":[{"attributes":{"POSITION":0}}]}],"accessors":[{"bufferView":0,"componentType":5126,"type":"VEC3","count":faces.len()*3}],"bufferViews":[{"buffer":0,"byteLength":bin.len()}],"buffers":[{"byteLength":bin.len()}]});
         pack_fixture(doc, bin)
     }
-    fn pack_fixture(doc: Value, mut bin: Vec<u8>) -> Vec<u8> {
+    pub(super) fn pack_fixture(doc: Value, mut bin: Vec<u8>) -> Vec<u8> {
         let mut json = serde_json::to_vec(&doc).unwrap();
         while !json.len().is_multiple_of(4) {
             json.push(b' ');

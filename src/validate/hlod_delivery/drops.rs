@@ -231,7 +231,7 @@ impl Store {
     /// Whether a key is held by a leaf outside the preorder range `first..=last`: a
     /// border point of that tile. One seek on each side of the range; the caller charges
     /// the first, the second is charged here.
-    fn outside_leaf(
+    pub(super) fn outside_leaf(
         &self,
         key: CanonicalPoint,
         first: i64,

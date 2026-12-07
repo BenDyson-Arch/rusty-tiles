@@ -41,8 +41,8 @@ pub use inspect::{
     DEFAULT_MIN_FEATURE_LENGTH,
 };
 pub use pipeline::{
-    mesh_to_tileset, MemoryDiagnostics, StorageDiagnostics, TilerDiagnostics, TilerJobs,
-    TilerProfile, TilerReport, TilerRequest, TilerResult,
+    mesh_to_tileset, CoarseMode, MemoryDiagnostics, StorageDiagnostics, TilerDiagnostics,
+    TilerJobs, TilerProfile, TilerReport, TilerRequest, TilerResult,
 };
 pub use resources::{parse_memory_budget, BudgetSource, MemoryBudget};
 pub use source_crs::{MeshSourceCrs, MeshSourceCrsReport};

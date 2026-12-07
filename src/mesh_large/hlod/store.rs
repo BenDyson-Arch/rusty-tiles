@@ -80,6 +80,9 @@ pub(crate) struct TileGeometry {
     pub decoded_override: Vec<[f32; 3]>,
     /// Texture-term sums of the published payload.
     pub texture: super::texture_error::Sums,
+    /// A quick coarse tile (`--coarseMode quick`, or ideal mode's fallback): its parent
+    /// builds quick too, since an ideal build cannot stand over a quick border.
+    pub quick: bool,
     /// Admission of this resident record against the stage ledger.
     pub lease: Option<Lease>,
 }
@@ -196,6 +199,30 @@ pub(crate) struct TileError {
     pub geometric_error: f64,
 }
 
+/// A quick coarse tile's facts, coordinate-free: how it was reduced, what it dropped, how
+/// far S2 found it from the source each way, and its skirt.
+#[derive(Clone, Copy, Debug, Default, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct QuickRow {
+    /// Why the tile is quick: `mode` (quick mode), `child` (over a quick child) or
+    /// `fallback` (its ideal build failed).
+    pub reason: &'static str,
+    pub path: &'static str,
+    pub components: u64,
+    pub zero_area_components: u64,
+    pub dropped_components: u64,
+    pub max_dropped_component_diameter: f64,
+    /// S2's largest distance from a dropped component's samples to the tile.
+    pub dropped_component_to_proxy: f64,
+    pub source_to_proxy: f64,
+    pub proxy_to_source: f64,
+    /// The cell's shared border points (its contract interface), none without a contract.
+    pub border_points: u64,
+    pub surface_triangles: u32,
+    pub skirt_faces: u32,
+    pub skirt_length: f64,
+}
+
 /// The persisted handoff row of one coarse tile (`proxies.jsonl`, postorder). Delivery
 /// reads `uri`, `sha256`, `bytes`, `first`, `end`, `depth`, `geometricError` and
 /// `primitives`; the rest is the S1 record S2/S3 extend.
@@ -224,8 +251,6 @@ pub(crate) struct HlodRow {
     pub measurement: super::error::Summary,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub root_competition: Option<super::root_competition::Receipt>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub recovery: Option<super::recovery::Recovery>,
     /// The tile's budgeted nearest searches (`error::NEAREST_STEPS`), exhaustions included.
     pub nearest_search: super::error::SearchStats,
     #[serde(skip)]
@@ -286,6 +311,9 @@ pub(crate) struct HlodRow {
     pub topology_attempts: u32,
     #[serde(skip)]
     pub published_topology_attempt: Option<super::audit::Index>,
+    /// A quick coarse tile's facts (`--coarseMode quick`); none for an ideal tile.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub quick: Option<QuickRow>,
     pub border_scale: f64,
     pub border_epsilon: f64,
     /// Border relief (A1): the build contract's floor on G and its largest ladder step.

@@ -805,6 +805,83 @@ def review3(name):
     return doc, files, source, records
 
 
+def chord_inside(name):
+    """A parent holding its children's delivered chord inside it. Two closed pages (a
+    face and its reversed twin) hang below every source edge of the arc P0..P4 in A's
+    leaves, so with the sheet each arc edge is a 3/3 nonmanifold book whose same-side
+    pages lie on one side (no distinct sides) and add no boundary. A and B contract
+    the arc to P0-P4 (A keeping two closed pages on the chord, with the third corners
+    of P1-P2's pages); their parent R, published content now, holds the chord inside
+    it unchanged. It stands for the arc its children delivered it for. ``-extra``: R
+    adds a third closed page on the chord. ``-undelivered``: A and B keep the arc
+    exact (with its pages) and R contracts it inside itself; no descendant delivers
+    that chord."""
+    undelivered = name == 'chord-inside-undelivered'
+    case = Case(name)
+    fx = case.fx
+
+    def direction(faces, a, b):
+        face = next(f for f in faces if a in f and b in f)
+        j = face.index(a)
+        return (a, b) if face[(j + 1) % 3] == b else (b, a)
+
+    def closed(p, q, thirds):
+        return [f for t in thirds for f in ((p, q, t), (q, p, t))]
+
+    def pages(k, depths):
+        p, q = direction(fx.leaf_faces('A0' if k < 2 else 'A1'), fx.P[k], fx.P[k + 1])
+        return closed(p, q, [point((p[0] + q[0]) / 2, y, (p[2] + q[2]) / 2) for y in depths])
+
+    def chord(k, depths):
+        """Closed pages on P0-P4 with the third corners of arc edge k's pages."""
+        return closed(*direction(fx.coarse('A', (0, 4)), fx.P[0], fx.P[4]), [f[2] for f in pages(k, depths)[::2]])
+    fx.extra = {'A0': pages(0, (-1, -2)) + pages(1, (-1, -2)), 'A1': pages(2, (-1, -2)) + pages(3, (-1, -2))}
+    keep = (0, 1, 2, 3, 4) if undelivered else (0, 4)
+    doc, files, source, records = _chord_inside_build(case, keep)
+    a, b = fx.coarse('A', keep), fx.coarse('B', keep)
+    if not undelivered:
+        a += chord(1, (-1, -2))
+    files['A.glb'] = glb(a, identities(a), leaf=False)
+    r = a + b
+    if name == 'chord-inside-extra':
+        r += chord(2, (-1,))
+    if undelivered:
+        r = fx.coarse('A', (0, 4)) + fx.coarse('B', (0, 4)) + chord(1, (-1, -2))
+    files['R.glb'] = glb(r, identities(r), leaf=False)
+    root = doc['root']
+    root['content'] = {'uri': 'R.glb'}
+    root['geometricError'] = scale(0)
+    # R replaces the omitted root cell: one tile record, no border (nothing outside it).
+    record = copy.deepcopy(records[0])
+    record['tile'].update(uri='R.glb', leafBegin=0, leafEnd=4, depth=0, encodedDepth=0, geometricError=scale(0))
+    for label in ('topology', 'attemptedTopology'):
+        record['tile'][label]['contractedVertices'] = 0
+    record['contract'] = dict(depth=0, scale=scale(0), interface=[], certificates=[], terminalVertices=[])
+    records[-1] = record
+    _rehash(records, files)
+    return doc, files, source, records
+
+
+def _chord_inside_build(case, keep):
+    """``build`` for ``chord_inside``: A and B keep ``keep`` (their leaves carry the pages)."""
+    name = case.name
+    case.name = 'contracted' if keep == (0, 4) else 'exact'
+    try:
+        return build(case)
+    finally:
+        case.name = name
+
+
+CHORD_INSIDE = [
+    # A chord siblings deliver for their shared arc stands for that arc inside their parent:
+    # a book on it corresponds to the arc's source pages (t-dense on develop 11971ef9 had
+    # a 3/1 book there).
+    ('chord-inside', None, None),
+    ('chord-inside-extra', 'interfaceWinding', 'interfaceWinding'),
+    ('chord-inside-undelivered', 'interfaceWinding', 'interfaceWinding'),
+]
+
+
 REVIEW3 = [
     ('selector-filled', 'holeClosure', None),
     ('selector-unchanged', None, None),
@@ -855,8 +932,10 @@ def generate(root):
     root = Path(root)
     root.mkdir(parents=True, exist_ok=True)
     out = []
-    for name, oracle_check, native_check in CASES + REVIEW + REVIEW2 + REVIEW3:
-        if any(name == r[0] for r in REVIEW3):
+    for name, oracle_check, native_check in CASES + REVIEW + REVIEW2 + REVIEW3 + CHORD_INSIDE:
+        if any(name == r[0] for r in CHORD_INSIDE):
+            doc, files, source, records = chord_inside(name)
+        elif any(name == r[0] for r in REVIEW3):
             doc, files, source, records = review3(name)
         elif any(name == r[0] for r in REVIEW2):
             doc, files, source, records = review2(name)

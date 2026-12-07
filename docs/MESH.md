@@ -130,8 +130,8 @@ real contracts and estimates whether each cell's own build fails:
 - **The estimate.** Every other cell is scored by
   `load = (merged contract points + open-boundary estimate) / cap`.
   - The merged contract points are the distinct border points of the tiles the
-    build merges: its children's or, for a root rebuilt from a frontier, the
-    frontier tiles'. They come from the same contracts the bake builds with.
+    build merges: its children's or, over an omitted child, the tiles that child
+    holds below it. They come from the same contracts the bake builds with.
   - The open-boundary estimate counts the source's open edges on loops that
     cross the cell's border (the boundaries the last resort must keep), at the
     resolution of the merged capped tiles.
@@ -141,10 +141,13 @@ real contracts and estimates whether each cell's own build fails:
   - Risk is `high` from a load of 1 (counted as a predicted omission),
     `elevated` from 0.5, otherwise `low`. The thresholds were fixed before
     measuring, not fitted.
-- **Propagation.** Omission propagates as in the bake: every ancestor of an
-  omitted cell is omitted, except that the root is rebuilt when its children's
-  frontier is complete and holds at most eight capped tiles
-  (`root: "recovered"`). Pass-through cells share their child's outcome.
+- **Propagation.** Omission propagates as in a bake without the quick
+  fallback: every ancestor of an omitted cell is omitted (`root: "omitted"`).
+  Pass-through cells share their child's outcome.
+- **Fallback.** In `ideal` mode the bake builds those cells quick instead: each
+  predicted source is a predicted [fallback to quick](#coarse-levels-hlod), and
+  every predicted descendant omission above it a quick tile. The counts are the
+  same.
 
 **Measured quality.** Four bakes with known omissions were compared cell by
 cell: two crops of private photogrammetry models and two synthetic surfaces.
@@ -621,8 +624,116 @@ it is deterministic for every `--jobs`.
 
 Leaves are the exact tiles. Each occupied cell above them publishes one coarse
 tile built from its children, unless the cell is
-[omitted](#hierarchy-and-cracks). This is the only coarse-tile method; there is
-no selector.
+[omitted](#hierarchy-and-cracks). `--coarseMode` (Python `coarse_mode`) selects
+how coarse tiles are built; leaves are byte for byte the same either way.
+
+- **`ideal`** (the default): exact shared borders between coarse tiles, as
+  described in the sections below. A cell it cannot build that way falls back
+  to a [quick tile](#quick-coarse-tiles), and so does every cell above it:
+  - **Region.** The quick tiles form an upward-closed region. An ideal build
+    never stands over a quick child's border; an ideal tile next to a quick one
+    keeps its exact border, and the quick tile's skirt covers the gap.
+  - **Omission.** Nothing is omitted unless even the quick build cannot fit the
+    cap.
+  - **Declaration.** An archive with a fallback declares
+    `asset.extras.rustyTiles.coarseMode = "ideal"` in `tileset.json`. An archive
+    whose ideal builds all succeed declares nothing.
+  - **Diagnostics.** The run report's `quick` facts count the fallbacks by depth
+    (`fallbacksByDepth`) and the quick tiles by reason (`reasons`: `mode`,
+    `child` or `fallback`).
+- **`quick`**: each cell's children reduced to the cap with no shared-border
+  contract, skirted where they meet their neighbours
+  ([quick coarse tiles](#quick-coarse-tiles)).
+
+### Quick coarse tiles
+
+`mesh --coarseMode quick` builds every coarse tile from its children's surfaces
+alone. A coarse tile is for viewing a dense mesh from afar, so it keeps the
+shape within its published geometric error and leaves exact seams to the
+leaves.
+
+- **Reduction.** The children are welded by decoded position. Their faces are
+  taken once each: a reversed twin or a repeated face counts once. They are
+  reduced with meshopt to 90 % of the 8,192-triangle cap, keeping the rest for
+  the skirt; where the cell's shared border needs more skirt than that, the
+  surface is reduced again (at most twice, to no less than 75 % of the cap) to
+  leave room for it, and past that the skirt covers part of the border. Every
+  connected component keeps its largest face, so no part of the surface
+  vanishes. Where there are too many components for that, small
+  components (under 8, 32, 128, then 512 faces) are represented by one original
+  face per occupied voxel. If anchoring still cannot fit, the cell is reduced
+  with nothing kept, and finally by vertex clustering. Components whose faces
+  all have zero area (lines) pass through unchanged when the cell fits with them;
+  otherwise they are stood in for with the small components, so that a source
+  with many of them cannot push the cell to the step that keeps nothing.
+- **Honest G.** A quick tile's geometric error is measured and certified on
+  its surface exactly as for an ideal tile, against the same source, and is at
+  least its children's. Every source face is measured, including faces of
+  zero area. A face whose corners coincide (a point) is kept as the same
+  degenerate face the leaves publish, as in an ideal tile
+  ([point components](#hierarchy-and-cracks)), so it is represented and its
+  distance does not set G; where there are too many such components to keep, they are
+  stood in for with the small components, and a lost one far from the rest
+  sets G for the tile and every ancestor. To find such data before baking,
+  check `topology.components` and `topology.degenerate_triangles` in
+  [`mesh-inspect`](#check-a-source-before-baking), and clean the source.
+- **Skirts.** Where the tile's surface ends at an edge whose corners are shared
+  with a neighbouring cell, a skirt hangs from the edge: one triangle per edge to
+  a bottom corner shared by a run of four edges, and one connector between runs.
+  Each corner hangs against its faces' average normal (downwards on terrain)
+  by at most 2 G, its bottom on the leaf lattice. Two neighbouring tiles each lie
+  within their own G of the source, so their borders are at most 2 G apart, and
+  the larger-G tile's skirt spans that gap. A skirt hangs only from an edge
+  whose two corners are shared border points, so not under the data's own
+  boundary; an edge between two such points that also bounds a hole reaching
+  the cell border does get one, as a short wall into that hole. Shared border
+  points are those a leaf outside the cell also holds: a quick cell reads no
+  border contract. A bottom whose lattice point would land beyond 2 G aims a
+  little shorter; an edge is left bare only when its bottom snaps back onto it,
+  lands on a surface vertex or finds no room under the cap, and `validate`
+  counts such edges (`quickUncoveredBorderEdges`). Skirts are not measured,
+  certified or passed to the parent.
+- **Surface before full skirt coverage.** The 75 % floor is the chosen
+  trade-off: a tile keeps its surface detail rather than skirting every border
+  edge. On the 10M-triangle city, whose cells have long building-cut borders,
+  nearly a fifth of the shared border edges (192,000) stay bare, and G at
+  depths 0–4 is 116, 65, 31, 9.3 and 0.64 m (ideal: 227, 197, 113, 36 and
+  25 m); leaving room for every edge would raise d3 to 51 m. On the #344 rock,
+  a 10M-triangle photogrammetry site and the synthetic terrains, at most 200
+  edges per archive stay bare, and 20,491 (0.09 %) on a 648M-triangle scanned
+  terrain. `validate` reports the count (`quickUncoveredBorderEdges`).
+- **Declaration.** The archive's `tileset.json` declares
+  `asset.extras.rustyTiles.coarseMode = "quick"`, and each quick payload declares
+  `asset.extras.rustyTiles.coarse = {"mode": "quick", "surfaceTriangles": n,
+  "skirtLength": L}`: its first `n` triangles (in scene, primitive and index
+  order) are the surface, the rest are the skirt, and every skirt corner lies
+  within `L` (at most 2 G) of the surface's border. `validate` refuses a quick
+  payload in an archive that does not declare quick mode, and a quick archive
+  whose coarse tiles are not all quick. Quick tiles also declare
+  `lastResort` stage 3 and their `droppedComponents`, which `validate` recounts
+  on the surface. See [quick tiles in VALIDATION.md](VALIDATION.md).
+- **Positions.** Every quick vertex is published at its leaf-canonical position,
+  so a quick tile's points are its children's.
+- **Memory.** A quick build holds its children's merged faces (at most 8 times
+  the cap) and per-face component tables, a few megabytes per job. The HLOD
+  memory plan is the same in both modes and does not charge this workspace
+  separately. Measured peak RSS, quick against ideal, at 4 workers and a 4 GiB
+  budget: 432 / 404 MiB (#344 rock), 531 / 539 MiB (10M city), 1,134 / 997 MiB
+  (10M photogrammetry site).
+- **Omission.** A quick cell is omitted only if even vertex clustering cannot
+  bring it under the cap, which no measured input has done. Its ancestors are
+  then omitted too, in either mode.
+- **What it costs.** On the public measurements so far, quick builds coarse
+  levels several times faster than ideal mode, which runs the ideal build first
+  and falls back only where it fails, and adds a few percent of archive bytes
+  (skirts and canonical positions). Same-depth
+  gaps between quick neighbours are a few pixels at their switch distance,
+  covered by the skirts; ideal's are zero.
+- **Diagnostics.** The run report's `hlod_geometry` facts gain `quick`: quick
+  tiles by reduction path, surface and skirt triangles, tiles with no point
+  shared outside their cell (no skirt), dropped components, the largest G per
+  depth, and the 16 tiles whose G rose most above their children's, each with
+  what it dropped and how far S2 found it from the source each way. Nothing in it is a coordinate.
 
 ### Hierarchy and cracks
 
@@ -668,21 +779,34 @@ no selector.
   finish its own second pass: P1 skipped the cell (its workspace estimate
   exceeds the job's charge), spent its work budget, or stopped at a first-pass
   proposal that assessment refused.
-- **Residual omission.** A coarse tile is omitted only if the shared border
+- **Fallback to quick.** A cell's ideal build fails only if the shared border
   geometry it must keep exceeds the 8,192-triangle cap on its own, or if the
   last resort cannot keep the open boundaries that touch its border. The run
-  does not fail. Omission propagates upward: every ancestor up to the root is
-  omitted too, because a parent cannot be built with a hole where the omitted
-  tile was. An omitted cell holds no content; the coarse tiles and leaves below
-  it are published instead. It takes the empty-parent error (at least 16 times
-  its box diagonal), so it refines whenever it is visible. No content-bearing
-  tile sits above a content-less one; delivery and `validate` refuse a coarse
-  tile above an omitted cell. Omission costs extra client requests near the
-  omitted region (about 8 times the depth in content-less cells, plus the
-  children's tiles).
+  does not fail: the cell and every cell above it publish
+  [quick tiles](#quick-coarse-tiles) instead.
+- **Residual omission.** A coarse tile is omitted only if even its quick build
+  cannot fit the cap. Omission propagates upward: every ancestor up to the root
+  is omitted too, because a parent cannot be built with a hole where the
+  omitted tile was. An omitted cell holds no content; the coarse tiles and
+  leaves below it are published instead. It takes the empty-parent error (at
+  least 16 times its box diagonal), so it refines whenever it is visible. No
+  content-bearing tile sits above a content-less one; delivery and `validate`
+  refuse a coarse tile above an omitted cell. Omission costs extra client
+  requests near the omitted region (about 8 times the depth in content-less
+  cells, plus the children's tiles).
 - **Omission is not a resource refusal.** A budget, scratch or disk shortfall is
   still `resource_limit`, and an unreadable or unsupported source is still
   refused.
+- **Point components.** A face whose corners weld onto one or two points (a
+  degenerate face, which leaves publish) and that shares no point with any of
+  the children's faces on three distinct points is a point component. A coarse
+  tile keeps it as the same degenerate face, at its leaf-canonical position, so
+  its distance does not set the tile's G and every ancestor's. An ideal tile
+  adds them after its build, as many as fit under the cap and within a quarter
+  of it, and S2 measures any it could not keep. A degenerate face touching the surface goes with that
+  surface. Such a face is no surface: it adds no border point or edge, and
+  the drop counts and `validate` leave out faces with fewer than three
+  distinct corners.
 - **Coarse drops.** Outside stage 3, whole border-free components may drop
   under cap pressure; drops at or above child G go smallest first (bounding-box
   diagonal, then triangle count). Stage 3 lets border-free components and holes
@@ -1550,7 +1674,7 @@ projected = rusty_tiles.mesh_to_tileset(
 print(result.report["triangles"], result.diagnostics["leaf_delivery"]["jobs"])
 ```
 
-`mesh_to_tileset(input, output, *, profile="balanced", jobs=None,
+`mesh_to_tileset(input, output, *, profile="balanced", coarse_mode="ideal", jobs=None,
 scratch_dir=None, memory_budget_bytes=None, report_path=None, anchor=None,
 orientation_xyzw=None,
 scene_offset=None, source_crs=None, source_axes=None, source_offset=None,
@@ -1568,6 +1692,9 @@ follow the CLI's rules:
   [weld the source](#weld-the-source) as `--weld-epsilon` and
   `--join-primitives` do; `report["weld"]` states the result and the callback
   receives the `capture_weld` step. `inspect_mesh` takes them too.
+- `coarse_mode` is `"ideal"` (the default) or `"quick"`, as `--coarseMode`
+  selects how [coarse tiles](#coarse-levels-hlod) are built; any other value
+  raises `InvalidRequestError` before any output.
 - `jobs=None` means auto; a positive integer is a maximum. Booleans and
   non-integer worker counts are rejected.
 - `memory_budget_bytes` is the [memory budget](#memory-budget): a positive
@@ -1804,7 +1931,8 @@ Each stage's `facts`:
   2: N2; 3: N3), `last_resort_records` (as in the diagnostics: every tile a
   retry published), `fold_faces`,
   `scratch_peak_bytes` and `scratch_bound_bytes` (the coarse stage's),
-  `lease_peak_bytes` and `walk_utilisation` (as in the diagnostics);
+  `lease_peak_bytes` and `walk_utilisation` (as in the diagnostics), and with
+  `--coarseMode quick`, `quick` ([quick coarse tiles](#quick-coarse-tiles));
 - `archive`: `tiles`, `archive_bytes`, `peak_held_records`,
   `run_scratch_peak_bytes` and `run_scratch_bound_bytes`.
 

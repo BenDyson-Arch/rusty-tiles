@@ -261,6 +261,7 @@ The report's `interfaceCensus` is derived from the archive alone, using decoded 
 | `droppedComponents`, `droppedByDepth` | Child components that coarse payloads no longer hold, by delivered cell depth |
 | `textureRefinableTiles`, `textureBoundTiles` | Tiles refinable to finer texels, and those whose `geometricError` is within 1% of the texture term |
 | `coarseCrossings` | Only with `--coarseCrossings`: coarse tiles checked (`tiles`, `faces`), those over the census's own work budget (`incompleteTiles`), and face pairs meeting outside their common corners, present in the children or new (`crossingTiles`, `newTiles`, `presentPairs`, `newPairs`, the same `ByDepth`, and `listedTiles`); see [coarse self-intersections](#coarse-self-intersections) |
+| `quickTiles`, `quickSkirtFaces` | Only when the archive has a quick coarse tile (either declared `coarseMode`): quick tiles, and the skirt faces their payloads publish; see [quick coarse tiles](#quick-coarse-tiles) |
 | `coarseNormals` | Coarse tiles that publish `NORMAL` and their faces (`tiles`, `faces`), tiles whose `NORMAL` is not compared (`skippedTiles`), and those with a face shaded against its winding (`invertedTiles`, `invertedFaces`, and the same `ByDepth`, by cell depth), against `boundDegrees` (90); see [coarse normals](#coarse-normals) |
 
 ### Coarse normals
@@ -356,7 +357,57 @@ Validation fails `lastResort` when:
 - payloads of one tile disagree on `stage` or `foldFaces`;
 - folds appear outside stage 2 or 3 or a declared ancestor of such a tile.
 
-`mesh --json` reports these in `diagnostics.hlod`: `last_resort_tiles`, `last_resort_stages` (counts for stages 1, 2 and 3), `fold_faces` and `declared_tiles` (including stage-0 tiles, with stage and fold count). `last_resort_records` lists every tile a retry published (also in the stage manifest as `hlod.lastResortRecords`): its `first` node and `depth`, `stage` (0 for fix 2 and staged reduction, which carry no payload declaration), the publishing build (`resort`), why the primary build did not (`reason`: `contractionStalled`, `proposalsRefused`, `noProposal` or `rootCompetition`) and the primary build's refused proposals by check (`refusedDecode`, `refusedTopology`, `refusedControls`). When the root competition's candidate replaces a root a retry built, the record names `rootCandidate` but keeps the primary build's reason and counts; `rootCompetition` means the primary build itself had published that root. It is a run record; validators do not read it. Tiles are omitted only when the declared constraints alone exceed the triangle cap, or when border-touching open boundaries cannot survive stage 3. An omission propagates upward unless [descendant recovery](#descendant-recovery) succeeds. A last-resort declaration does not itself permit skipping cells or certify distance to the source.
+`mesh --json` reports these in `diagnostics.hlod`: `last_resort_tiles`, `last_resort_stages` (counts for stages 1, 2 and 3), `fold_faces` and `declared_tiles` (including stage-0 tiles, with stage and fold count). `last_resort_records` lists every tile a retry published (also in the stage manifest as `hlod.lastResortRecords`): its `first` node and `depth`, `stage` (0 for fix 2 and staged reduction, which carry no payload declaration), the publishing build (`resort`), why the primary build did not (`reason`: `contractionStalled`, `proposalsRefused`, `noProposal` or `rootCompetition`) and the primary build's refused proposals by check (`refusedDecode`, `refusedTopology`, `refusedControls`). When the root competition's candidate replaces a root a retry built, the record names `rootCandidate` but keeps the primary build's reason and counts; `rootCompetition` means the primary build itself had published that root. It is a run record; validators do not read it. Tiles are omitted only when the declared constraints alone exceed the triangle cap, or when border-touching open boundaries cannot survive stage 3. In ideal mode a cell whose build publishes nothing falls back to a [quick tile](#quick-coarse-tiles), and every cell above it is quick, so a cell is omitted only when even its quick build cannot fit the cap, and its ancestors with it. [Descendant recovery](#descendant-recovery) is no longer produced; its checks remain for 0.4.x archives. A last-resort declaration does not itself permit skipping cells or certify distance to the source.
+
+### Quick coarse tiles
+
+`mesh --coarseMode quick` publishes coarse tiles with no shared-border contract, and so does ideal mode (the default) for a cell whose ideal build fails (a fallback) and for every cell above it. The root `tileset.json` declares the mode, and each quick payload declares itself, in a strict object with exactly three fields:
+
+```json
+{"asset":{"extras":{"rustyTiles":{"lod":"hlod","coarseMode":"quick" or "ideal", ...}}}}
+{"extras":{"rustyTiles":{"coarse":{"mode":"quick","surfaceTriangles":1840,"skirtLength":0.42}}}}
+```
+
+The payload's triangles in scene order (nodes, then primitives, then index order) are `surfaceTriangles` surface faces followed by skirt faces. A tile is quick when its payload declares `coarse`.
+
+**What binds the exemption.** A quick tile is exempt from the border contract (below), so the declaration is bound to the archive, not taken from the payload alone. Only the root `tileset.json`'s `asset.extras.rustyTiles.coarseMode` is read; external tileset documents do not declare it. A payload may declare `coarse` only when the tileset declares `coarseMode`:
+
+- `"quick"` (quick mode): every coarse content tile (a tile with content and content below it) must declare it;
+- `"ideal"` (ideal mode with fallbacks): quick tiles are allowed in an upward-closed region (below), and at least one must exist. The producer declares `"ideal"` only when a fallback occurred, so an ideal-mode archive without one is byte-identical to one from a producer without fallbacks.
+
+Without the declaration every coarse tile is ideal. A payload `coarse` of any shape in an archive without the tileset declaration is refused; no 0.4.x producer writes either declaration, so 0.4.x archives are unaffected.
+
+Validation fails `quickDeclaration` when:
+
+- the tileset's `coarseMode` is anything other than the string `"quick"` or `"ideal"`, or appears on an archive not held to HLOD;
+- a payload declares `coarse` and the tileset does not declare `coarseMode`;
+- the payload object has another shape: an unknown, missing or repeated field, a `mode` other than `"quick"`, a `surfaceTriangles` that is not an unsigned integer of at least 1, a `skirtLength` that is not a finite number of at least 0 (a repeated key anywhere in payload JSON is already refused at decode as invalid JSON);
+- `surfaceTriangles` exceeds the payload's triangles;
+- a leaf (a content tile with no content below it) declares it;
+- the payloads of one tile disagree (an undeclared payload of a quick tile disagrees too);
+- under `"quick"`, a coarse content tile does not declare it;
+- under `"ideal"`, no tile declares it: the declaration states a fallback that did not occur.
+
+It fails `quickSkirt` when:
+
+- `skirtLength` L exceeds 2 G (1 + 2^-20) + 4 ulp32(M), with G the tile's `geometricError`;
+- skirt faces exist with L = 0;
+- a skirt face has no surface corner, or three (a surface corner is a key some surface face uses);
+- a skirt face has two surface corners that are not an open surface edge (one surface face with three distinct corners uses it), or it runs that edge in the surface face's own direction rather than in reverse;
+- a skirt face has one surface corner that is on no open surface edge;
+- a bottom corner (any other corner) is farther than L (1 + 2^-20) + 4 ulp32(M) from every vertex of an open surface edge that is at most four open edges from one of the face's surface corners.
+
+Open edges are counted on canonical keys, over the faces with three distinct corners. The producer counts them by vertex index, which agrees: a quick tile's vertices are welded by canonical key and published at it (so no two vertices share a key), and it leaves faces whose corners share a vertex (points it keeps as the leaves publish them) out of the count, as validators leave out faces with repeated keys. A zero-area face with three distinct keys counts in both.
+
+The step bound follows the producer's fans: along a chain of open border edges, a run of at most four edges shares the bottom of the run's first vertex, each edge `a → b` gets the face `[b, a, bottom]`, and the run ends with the connector `[b_last, bottom, bottom(b_last)]`. Distances are measured in the payload's decoded frame (node transforms applied, before the tile's placement), as the producer measures them; surface keys, open edges and steps use the common-frame canonical keys of the other checks. M is the largest absolute coordinate of the payload's face corners in that frame (over a tile's payloads for the L bound), and ulp32(m) = 2^(⌊log2 m⌋ − 23), the f32 spacing at m (2^-149 below 2^-126). The relative term covers the f64 node-chain evaluation; the absolute term covers f32 rounding of positions far from the origin. Native and the S5 oracle use the same formulas.
+
+It fails `quickRegion` when the nearest content ancestor of a quick tile is not quick (in either mode, so the quick tiles are upward-closed: every content ancestor of a quick tile is quick, and the root is whenever any tile is), or when any payload of an archive declaring `coarseMode` declares `descendantRecovery`: no producer writes both, and ideal mode's fallback replaces root recovery. 0.4.x archives with recovery declare no `coarseMode` and validate as before.
+
+**Mixed archives.** In an `"ideal"` archive an ideal tile can sit beside a quick tile at the same depth. The ideal tile keeps its whole contract: every exact-seam family (`interfacePoints`, `interfaceSegments`, `interfaceWinding`, `borderDisplacement`, the seam owner) runs on it as in an all-ideal archive. A quick tile pushes no border images, so the same-depth and mixed-depth groups (`sameDepthBorderGap`, `terminalBorderLock`, `mixedDepthBorderGap`) hold ideal tiles and leaves only; the quick neighbour's skirt is not read by any ideal tile's check. The S5 `quick` controls pin this: an ideal tile beside a quick sibling validates with or without the sibling's skirt (and both reports agree outside the quick census), and the same ideal tile with a dropped or moved border vertex beside it is refused by its own border families. Native locks a leaf's border vertices against contraction by tree position (`terminalBorderLock`), so a leaf under a quick tile locks as any other. The S5 oracle proves leaf depths from audit-sidecar labels instead; it reads a quick tile's record for its logical depth only, never its contract.
+
+A quick tile is exempt from the border rules (`interfacePoints`, `interfaceSegments` and `interfaceWinding` chords, `borderDisplacement`), takes no part in `sameDepthBorderGap`, `terminalBorderLock` or `mixedDepthBorderGap`, and has no seam owner. Its surface faces alone feed the fold recount, the equal-direction check (without contracted arcs), the drop recount (for the tile and as a child of its parent), `coarseCrossings`, `surfaceErrorExtents` and `coarseNormals`. `triangleCap`, `hlodFeatureIds`, `textureError` and descendant recovery read every face. The three quick checks are listed in `checks` only when a quick tile is present; archives without one validate as before.
+
+**Skirt coverage (report-only).** `interfaceCensus.quickTiles` and `quickSkirtFaces` count quick tiles and their skirt faces. `quickUncoveredBorderEdges`, present whenever a quick tile is, counts the open surface edges of quick tiles (merged over a tile's placements) whose two corners are border keys, held by a leaf outside the tile, and that no skirt face runs in reverse. It is a count, never a failure: the producer legitimately leaves such an edge bare when a bottom would snap back to its top on the leaf lattice, collide with a surface vertex or exceed 2 G, or when the skirt does not fit the triangle cap; a tile with no point shared outside it (the root) has none. Validation does not check that a skirt closes a gap to a neighbour, that bottoms lie below the surface, or that every border edge has a skirt; it checks only the face shapes and distances above.
 
 ### Texture error
 
@@ -375,7 +426,7 @@ With a number `t`, every content tile T whose mean base-colour texel spacing `s(
 
 ### Descendant recovery
 
-A declared recovery root lets a coarse tile stand in for omitted descendants. It uses an explicit REPLACE ownership root. Its GLB sets `asset.extras.rustyTiles.descendantRecovery: 1`, and the root tile's `extras.recovery` holds exactly `version`, `root`, `encodedDepth`, `frontier` and `omitted`.
+A declared recovery root lets a coarse tile stand in for omitted descendants. It uses an explicit REPLACE ownership root. Current producers no longer write it (ideal mode falls back to quick tiles instead); the checks remain for 0.4.x archives that carry it. Its GLB sets `asset.extras.rustyTiles.descendantRecovery: 1`, and the root tile's `extras.recovery` holds exactly `version`, `root`, `encodedDepth`, `frontier` and `omitted`.
 
 - `version` is 1 or 2. Ownership keys hold `first`, `end`, `depth`, `leafBegin` and `leafEnd`. Each frontier entry holds a `key` and its decoded `triangles` count.
 - Version 1 rebuilds the root from its frontier: one to eight capped inputs and at most 65,536 input triangles. Version 2 builds the root from unpublished stand-ins of the omitted cells and delivers it over one to 384 capped frontier tiles, with no total input bound; the tileset root may then have more children than the subdivision scheme's branches. Both allow one to 256 skipped ownership cells.

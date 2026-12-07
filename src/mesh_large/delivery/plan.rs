@@ -15,7 +15,6 @@
 //! close is within the caps, so resident state is the open stack plus such fragments,
 //! whatever the input size. See `docs/architecture/implicit-forest-consolidation.md`.
 use super::source::{add_down, add_up, Aabb, LeafRow, ProxyRow};
-use crate::mesh_large::hlod::recovery::Recovery;
 use crate::{tileset_node::TileBox, JobError, JobErrorKind};
 
 /// The fixed partition: caps on one fragment, and therefore on every document.
@@ -53,8 +52,7 @@ pub(crate) fn held_bytes_bound() -> u64 {
     let per = std::mem::size_of::<Node>()
         + std::mem::size_of::<LeafRow>().max(std::mem::size_of::<ProxyRow>())
         + 128;
-    // The one recovery declaration can be copied along a collapsed root chain.
-    records * per as u64 + 32 * 65536
+    records * per as u64
 }
 
 /// Below this height a non-leaf tile is (inside) an implicit root (P-IMPL `S`).
@@ -119,9 +117,8 @@ pub(crate) struct Node {
     /// cannot skip a cell (an implicit tree, a document's root) it repeats the coarse tile.
     pub chain: Option<Box<ProxyRow>>,
     /// An HLOD cell whose coarse tile was omitted: it, or a descendant, could not keep its
-    /// exact interface within the cap. It publishes no content. A declared root recovery
-    /// splices its omitted ownership cells before nodes are published; all remaining
-    /// omissions propagate to the root and cannot sit between content levels.
+    /// exact interface within the cap. It publishes no content. Omissions propagate to the
+    /// root and cannot sit between content levels.
     pub omitted: bool,
     /// Inline children in slot order (empty for leaves and links).
     pub children: Vec<Node>,
@@ -335,8 +332,6 @@ pub(crate) struct Builder<'s, S: Sink> {
     finished_root: bool,
     /// The next proxy row, read but not yet matched.
     lookahead: Option<(ProxyRow, Aabb)>,
-    recovery: Option<Recovery>,
-    bypassed: usize,
 }
 
 fn child_axes(axes: [u32; 3], slot: u8) -> [u32; 3] {
@@ -373,18 +368,7 @@ impl<'s, S: Sink> Builder<'s, S> {
             shape: Shape::default(),
             finished_root: false,
             lookahead: None,
-            recovery: None,
-            bypassed: 0,
         }
-    }
-
-    /// The root declaration is known before descendants can become external documents.
-    pub(crate) fn with_recovery(mut self, recovery: Option<Recovery>) -> Result<Self, JobError> {
-        if let Some(r) = &recovery {
-            r.check()?;
-        }
-        self.recovery = recovery;
-        Ok(self)
     }
 
     pub(crate) fn sink(&mut self) -> &mut S {
@@ -516,11 +500,6 @@ impl<'s, S: Sink> Builder<'s, S> {
             .reduce(Aabb::union)
             .unwrap();
         let children_error = frame.children.iter().map(|c| c.error).fold(0., f64::max);
-        let recovery_omitted = self.recovery.as_ref().is_some_and(|r| {
-            r.omitted
-                .iter()
-                .any(|k| (k.first, k.end, k.depth) == (frame.first, self.next_rank, frame.depth))
-        });
         // An HLOD cell without content sits below its single-child chain's coarse tile.
         let mut chain_error = None;
         let mut chain = None;
@@ -550,8 +529,7 @@ impl<'s, S: Sink> Builder<'s, S> {
                 // monotone and happens exactly where the coarse tile's own cell would refine.
                 Some((row, bounds))
                     if (row.first, row.end) == (frame.first, self.next_rank)
-                        && row.depth < frame.depth
-                        && !recovery_omitted =>
+                        && row.depth < frame.depth =>
                 {
                     chain_error = Some(row.geometric_error);
                     chain = Some(Box::new(row.clone()));
@@ -578,56 +556,7 @@ impl<'s, S: Sink> Builder<'s, S> {
         } else {
             None
         };
-        if recovery_omitted {
-            if !omitted {
-                return Err(state("recovery names a cell that was not omitted"));
-            }
-            self.bypassed += 1;
-            for child in frame.children {
-                self.attach(child);
-            }
-            return Ok(());
-        }
-        // A recovered root can represent a collapsed ownership chain. Its encoded
-        // depth belongs to geometry, not delivery: splice those pass-through cells
-        // here so neither partitioning nor an implicit root repeats its payload.
-        if chain.is_some()
-            && self.recovery.as_ref().is_some_and(|r| {
-                frame.depth > 0
-                    && frame.depth <= r.encoded_depth
-                    && frame.first == r.root.first
-                    && self.next_rank == r.root.end
-            })
-        {
-            self.shape.spliced_chain_cells += 1;
-            for child in frame.children {
-                self.attach(child);
-            }
-            return Ok(());
-        }
-        if frame.depth == 0 {
-            let declared = proxy.as_ref().and_then(|p| p.recovery.as_ref());
-            if declared != self.recovery.as_ref() {
-                return Err(state("root row and stage recovery declarations differ"));
-            }
-            if let Some(r) = declared {
-                if self.bypassed != r.omitted.len()
-                    || r.root.end != self.next_rank
-                    || frame.children.len() != r.frontier.len()
-                    || frame.children.iter().zip(&r.frontier).any(|(n, c)| {
-                        (n.first, n.end, n.depth) != (c.key.first, c.key.end, c.key.depth)
-                            || n.omitted
-                    })
-                {
-                    return Err(state(
-                        "recovery does not match the complete refinement frontier",
-                    ));
-                }
-            }
-        } else if proxy.as_ref().is_some_and(|p| p.recovery.is_some()) {
-            return Err(state("recovery is supported only at the ownership root"));
-        }
-        // Undeclared content above an omitted cell remains invalid.
+        // Content above an omitted cell is invalid.
         if (proxy.is_some() || chain.is_some()) && frame.children.iter().any(|c| c.omitted) {
             return Err(JobError::new(
                 JobErrorKind::InvalidInput,
@@ -689,7 +618,7 @@ impl<'s, S: Sink> Builder<'s, S> {
         // Every tile starts explicit: a shallow tree's totals are its own explicit tiles.
         node.aggregate();
         if frame.depth == 0 {
-            if skeleton || self.recovery.is_some() {
+            if skeleton {
                 self.fit(&mut node)?;
             } else if node.objects > self.limits.objects || node.levels > self.limits.levels {
                 node.implicit = true;
@@ -722,21 +651,10 @@ impl<'s, S: Sink> Builder<'s, S> {
     /// caller's.
     fn fit(&mut self, node: &mut Node) -> Result<(), JobError> {
         let limits = self.limits;
-        // Root recovery v2: the recovered root's children are its declared frontier, each
-        // with its own ownership identity; an implicit root's header carries none, so a
-        // direct child moves into an external document (whose root keeps it) instead.
-        let recovered = node.depth == 0 && self.recovery.as_ref().is_some_and(|r| r.version == 2);
         while node.over(&limits) {
             if node.objects > limits.objects {
                 if let Some(path) = node.largest_inline_tree() {
-                    if recovered && path.len() == 1 {
-                        let child = node.children.remove(path[0]);
-                        let link = self.externalize(child)?;
-                        node.children.insert(path[0], link);
-                        node.aggregate();
-                    } else {
-                        node.demote(&path);
-                    }
+                    node.demote(&path);
                     continue;
                 }
             }
@@ -751,7 +669,7 @@ impl<'s, S: Sink> Builder<'s, S> {
             let index = if node.levels > limits.levels {
                 let shallow = |c: &Node| c.leaf.is_none() && c.link.is_none() && !c.implicit;
                 match largest(&|c| u64::from(c.levels), &shallow) {
-                    Some(i) if !node.children[i].is_skeleton() && !recovered => {
+                    Some(i) if !node.children[i].is_skeleton() => {
                         node.demote(&[i]);
                         continue;
                     }
@@ -843,82 +761,6 @@ impl<'s, S: Sink> Builder<'s, S> {
 mod omission_tests {
     use super::*;
     use crate::mesh_large::delivery::source::Digits;
-
-    #[test]
-    fn a_recovered_root_chain_splices_before_partitioning() {
-        use crate::mesh_large::hlod::{recovery::Input, store::TileKey};
-        let key = |first, end, depth| TileKey {
-            first,
-            end,
-            depth,
-            leaf_begin: first as u32,
-            leaf_end: end as u32,
-        };
-        let recovery = Recovery {
-            version: 2,
-            root: key(0, 2, 0),
-            encoded_depth: 2,
-            frontier: (0..2)
-                .map(|i| Input {
-                    key: key(i, i + 1, 4),
-                    triangles: 1,
-                })
-                .collect(),
-            omitted: vec![key(0, 2, 3)],
-        };
-        let proxy = ProxyRow {
-            uri: "proxies/f0-d0.glb".into(),
-            sha256: [0; 32],
-            bytes: 100,
-            first: 0,
-            end: 2,
-            depth: 0,
-            geometric_error: 1.,
-            primitives: 1,
-            sampling: (0, 0, crate::mesh_large::hlod::error::Schedule::PRODUCTION),
-            encoded_depth: 2,
-            recovery: Some(recovery.clone()),
-        };
-        let bounds = Aabb {
-            lo: [0.; 3],
-            hi: [1.; 3],
-        };
-        let rows = std::iter::once(Ok((proxy, bounds)));
-        let mut sink = Collect::default();
-        let mut builder = Builder::with_proxies(&mut sink, LIMITS, Some(Box::new(rows)))
-            .with_recovery(Some(recovery))
-            .unwrap();
-        for i in 0..2 {
-            let mut digits = Digits::ROOT;
-            for slot in [0, 0, 0, i as u8] {
-                digits.push(slot);
-            }
-            builder
-                .push(
-                    LeafRow {
-                        uri: format!("leaves/{i}.glb"),
-                        sha256: [0; 32],
-                        bytes: 100,
-                        first: i,
-                        end: i + 1,
-                        digits,
-                        last_octant: i as u8,
-                        packed: false,
-                        synthetic: 0,
-                        geometry_error: 0.,
-                    },
-                    bounds,
-                )
-                .unwrap();
-        }
-        let shape = builder.finish().unwrap();
-        assert_eq!(shape.proxies, 1);
-        assert_eq!(shape.omitted_cells, 1);
-        assert_eq!(shape.spliced_chain_cells, 2);
-        assert_eq!(shape.implicit_roots, 0);
-        assert_eq!(sink.omitted, 0);
-        assert_eq!(sink.docs, vec![(3, 3, 2)]);
-    }
 
     #[derive(Default)]
     struct Collect {
@@ -1055,7 +897,6 @@ mod omission_tests {
             primitives: 1,
             sampling: (0, 0, crate::mesh_large::hlod::error::Schedule::PRODUCTION),
             encoded_depth: 0,
-            recovery: None,
         };
         let (shape, _) = plan(2, vec![root]);
         let err = shape.unwrap_err();
@@ -1079,7 +920,6 @@ mod omission_tests {
             primitives: 1,
             sampling: (0, 0, crate::mesh_large::hlod::error::Schedule::PRODUCTION),
             encoded_depth: 0,
-            recovery: None,
         };
         let tight = Limits {
             objects: 4,

@@ -402,8 +402,10 @@ fn tiler_memory_budget(py: Python<'_>, budget: Option<Bound<'_, PyAny>>) -> PyRe
 }
 
 /// Stream an admitted static mesh into one Tiles 1.1 .3tz: local metre/Y-up, or a declared
-/// source CRS mapped at capture. Profiles are provisional; jobs is a resource-capped
-/// maximum, and None means auto. memory_budget_bytes is a declared ceiling in bytes, never
+/// source CRS mapped at capture. Profiles are provisional; coarse_mode is "ideal" (exact
+/// shared borders between coarse tiles; cells it cannot build are omitted) or "quick" (each
+/// coarse cell reduced to the triangle cap, skirted on its shared borders). jobs is a
+/// resource-capped maximum, and None means auto. memory_budget_bytes is a declared ceiling in bytes, never
 /// raised; None resolves the lesser of 4 GiB and half the detected headroom. report_path
 /// writes the run report (the CLI's --report-path): JSON rewritten atomically as each stage
 /// finishes, so a stopped run leaves a valid partial report.
@@ -416,7 +418,7 @@ fn tiler_memory_budget(py: Python<'_>, budget: Option<Bound<'_, PyAny>>) -> PyRe
 /// and keeps its own normal, UVs and colour. report["weld"] gives the merged count and
 /// largest displacement. Geometric error is certified against the original source.
 #[pyfunction]
-#[pyo3(signature = (input, output, *, profile="balanced", jobs=None, scratch_dir=None, memory_budget_bytes=None, report_path=None, anchor=None, orientation_xyzw=None, scene_offset=None, source_crs=None, source_axes=None, source_offset=None, source_offset_file=None, height_offset=None, bbox=None, polygon=None, weld_epsilon=None, join_primitives=None, force=false, callback=None))]
+#[pyo3(signature = (input, output, *, profile="balanced", coarse_mode="ideal", jobs=None, scratch_dir=None, memory_budget_bytes=None, report_path=None, anchor=None, orientation_xyzw=None, scene_offset=None, source_crs=None, source_axes=None, source_offset=None, source_offset_file=None, height_offset=None, bbox=None, polygon=None, weld_epsilon=None, join_primitives=None, force=false, callback=None))]
 #[expect(
     clippy::too_many_arguments,
     reason = "one keyword per CLI option, as inspect_mesh"
@@ -426,6 +428,7 @@ fn mesh_to_tileset(
     input: PathBuf,
     output: PathBuf,
     profile: &str,
+    coarse_mode: &str,
     jobs: Option<Bound<'_, PyAny>>,
     scratch_dir: Option<PathBuf>,
     memory_budget_bytes: Option<Bound<'_, PyAny>>,
@@ -447,6 +450,9 @@ fn mesh_to_tileset(
 ) -> PyResult<TilerResult> {
     let profile = profile
         .parse::<TilerProfile>()
+        .map_err(|error| tiler_request_error(py, error))?;
+    let coarse_mode = coarse_mode
+        .parse::<tiles_core::CoarseMode>()
         .map_err(|error| tiler_request_error(py, error))?;
     let jobs = tiler_jobs(py, jobs)?;
     // Refused here, before any file (an offset file, then the source) is read.
@@ -479,6 +485,7 @@ fn mesh_to_tileset(
         .map_err(|error| tiler_request_error(py, error))?;
     let mut request = TilerRequest::new(input, output)
         .with_profile(profile)
+        .with_coarse_mode(coarse_mode)
         .with_jobs(jobs)
         .with_placement(rigid_placement(anchor, orientation_xyzw, scene_offset)?)
         .with_output_policy(if force {

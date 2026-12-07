@@ -38,5 +38,9 @@
  "crossing": {
   "files": 35,
   "sha256": "c2f06c7b9d8a15bca90abb5bf9a9be6011b54b7c36e4a5e579b050fb7710fd5e"
+ },
+ "quick": {
+  "files": 318,
+  "sha256": "090b72e2e6eabce2b84603afc3194d4df7b5ffce74927f35b39453ee510426f4"
  }
 }

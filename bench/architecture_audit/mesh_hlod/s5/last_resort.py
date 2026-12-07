@@ -106,12 +106,15 @@ def _leaf_face_index(store):
     store._leaf_face_keys = True
 
 
-def check(store, tile, surface, directed, arcs, require, declaration):
+def check(store, tile, surface, directed, arcs, require, declaration, seam_owner=True):
+    """``seam_owner`` False: a quick tile (quick.py), which has no border contract."""
     tid, lo, hi = int(tile['id']), tile['lo'], tile['hi']
     if declaration is not None:
         stage, want, _ = declaration
         got = fold_faces(surface, directed)
         require(got == want, 'lastResort', f'tile {tid}: declared {want} fold faces, decoded {got}')
+    if not seam_owner:
+        return
     shared = set()
     for kind, a, b in store.db.execute(
             'SELECT kind,a,b FROM requirements WHERE tile=? AND kind<2', (tid,)).fetchall():

@@ -203,6 +203,17 @@ struct TilerArgs {
     /// Output policy: fast, balanced, quality or lossless; constants remain provisional
     #[arg(long, default_value = "balanced")]
     profile: TilerProfile,
+    /// How coarse (HLOD) tiles are built: ideal keeps exact shared borders between coarse
+    /// tiles and builds a cell it cannot build that way, and every cell above it, quick;
+    /// quick reduces each cell's children to the triangle cap and hangs skirts on its
+    /// shared borders. Leaves are the same either way
+    #[arg(
+        long = "coarseMode",
+        visible_alias = "coarse-mode",
+        default_value = "ideal",
+        value_name = "ideal|quick"
+    )]
+    coarse_mode: rusty_tiles::CoarseMode,
     /// Maximum workers or auto; actual workers are capped by cores and available memory
     #[arg(long, default_value = "auto")]
     jobs: TilerJobs,
@@ -1457,6 +1468,7 @@ fn run(cli: Cli) -> Result<Outcome, Error> {
         Command::Mesh(a) => {
             let mut request = TilerRequest::new(a.io.input, a.io.output)
                 .with_profile(a.profile)
+                .with_coarse_mode(a.coarse_mode)
                 .with_jobs(a.jobs)
                 .with_output_policy(if a.io.force {
                     OutputPolicy::Replace

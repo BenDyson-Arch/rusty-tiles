@@ -565,7 +565,7 @@ fn omitted_cells_get_no_pages_textures_or_donor_work() {
             &input,
             &work.path().join(format!("cap{cap}")),
             super::Settings {
-                mutation: super::Mutation::NoReliefNoRecovery,
+                mutation: super::Mutation::NoReliefNoFallback,
                 ..super::tests::test_settings(cap)
             },
         );

@@ -294,6 +294,28 @@ def _routed(left, right, compatible, work):
     return True
 
 
+def _corresponds(store, lo, hi, p, q, path, thirds):
+    """Every coarse face on p -> q (``thirds``: their third corners, counted) matched,
+    one to one, to a source face of leaves [lo, hi) running the same way on every
+    source edge of ``path`` (canonical ids from p's to q's), with its third corner on
+    the same side of the coarse edge (exact acute wedge), or the same third corner."""
+    index = _edge_faces(store)
+    for x, y in zip(path, path[1:]):
+        # Grouped by exact third corner; each compatibility sign computed once.
+        source = collections.Counter(z for z, leaf in index.get((x, y), ()) if lo <= leaf < hi)
+        left, right = list(thirds.items()), [(store.canonical_xyz(z), n) for z, n in source.items()]
+        store.work.charge(len(left) * len(right) * 64 + 1)
+        # On an uncontracted edge the same third corner is the same source face,
+        # whatever its wedge: a page collinear with the edge has no acute wedge even
+        # with itself (#442). On a contracted arc a shared apex is not the same face.
+        single = len(path) == 2
+        compatible = [[(single and c == z) or _wedge(p, q, c, z) > 0 for z, _ in right]
+                      for c, _ in left]
+        if not _routed([n for _, n in left], [n for _, n in right], compatible, store.work):
+            return False
+    return True
+
+
 def folds(store, tile, directed, arcs, require, faces=()):
     """Directed incidences are counted, never reduced to a mask (S1b review 1).
 
@@ -305,7 +327,11 @@ def folds(store, tile, directed, arcs, require, faces=()):
     perpendicular pages or a collapsed plate's opposite sheets. A fold, duplicate or
     leaning flap is refused, balanced or not. Coincident coarse faces (n on one
     corner set, either orientation) need, at every corner, a descendant coincident
-    source set of at least n faces, all in one connected twin region."""
+    source set of at least n faces, all in one connected twin region.
+
+    An edge no leaf below holds, and not one of this tile's own chords, may be a
+    descendant's delivered chord kept inside the tile (two siblings contract their
+    shared arc; their parent holds both sides). It is left to ``chords_inside``."""
     tid, lo, hi = int(tile['id']), tile['lo'], tile['hi']
     ids = {}
 
@@ -316,39 +342,37 @@ def folds(store, tile, directed, arcs, require, faces=()):
             ids[p] = row[0] if row else None
         return ids[p]
 
+    def thirds(p, q):
+        return collections.Counter(f[(j + 2) % 3] for f in faces for j in range(3) if (f[j], f[(j + 1) % 3]) == (p, q))
+
     def corresponds(p, q):
-        """Every coarse face on p -> q matched, one to one, to a descendant source
-        face running the same way on every source edge it stands for, with its third
-        corner on the same side of the coarse edge (exact acute wedge), or the same
-        third corner."""
         a, b = canonical(p), canonical(q)
         if a is None or b is None:
             return False
         path = arcs.get(_key(a, b), [a, b])
         if path[0] != a:
             path = path[::-1]
-        thirds = collections.Counter(f[(j + 2) % 3] for f in faces for j in range(3) if (f[j], f[(j + 1) % 3]) == (p, q))
-        index = _edge_faces(store)
-        for x, y in zip(path, path[1:]):
-            # Grouped by exact third corner; each compatibility sign computed once.
-            source = collections.Counter(z for z, leaf in index.get((x, y), ()) if lo <= leaf < hi)
-            left, right = list(thirds.items()), [(store.canonical_xyz(z), n) for z, n in source.items()]
-            store.work.charge(len(left) * len(right) * 64 + 1)
-            # On an uncontracted edge the same third corner is the same source face,
-            # whatever its wedge: a page collinear with the edge has no acute wedge even
-            # with itself (#442). On a contracted arc a shared apex is not the same face.
-            single = len(path) == 2
-            compatible = [[(single and c == z) or _wedge(p, q, c, z) > 0 for z, _ in right]
-                          for c, _ in left]
-            if not _routed([n for _, n in left], [n for _, n in right], compatible, store.work):
-                return False
-        return True
+        return _corresponds(store, lo, hi, p, q, path, thirds(p, q))
+
+    def held(a, b):
+        """Whether a leaf in [lo, hi) holds the edge, either way."""
+        store.work.charge()
+        x, y = _key(a, b)
+        return store.db.execute('SELECT 1 FROM canonical_edges WHERE a=? AND b=? AND leaf>=? AND leaf<? LIMIT 1',
+                                (x, y, lo, hi)).fetchone() is not None
     for (p, q), n in directed.items():
         store.work.charge()
         if n < 2 or corresponds(p, q):
             continue
         store.work.charge(n * n)
-        require(directed.get((q, p), 0) > 0 and _distinct_sides(p, q, faces), 'interfaceWinding',
+        if directed.get((q, p), 0) > 0 and _distinct_sides(p, q, faces):
+            continue
+        a, b = canonical(p), canonical(q)
+        if tile.get('children') and a is not None and b is not None and _key(a, b) not in arcs and not held(a, b):
+            store.__dict__.setdefault('chords_inside', []).append(
+                (tid, lo, hi, p, q, a, b, thirds(p, q), directed.get((p, q), 0), directed.get((q, p), 0)))
+            continue
+        require(False, 'interfaceWinding',
                 f'tile {tid}: coarse edge {p} -> {q} used {n} times one way, overlapping without '
                 'that descendant source multiplicity')
     corners = collections.Counter(tuple(sorted(f)) for f in faces)
@@ -370,6 +394,43 @@ def folds(store, tile, directed, arcs, require, faces=()):
         require(bool(regions), 'interfaceWinding',
                 f'tile {tid}: {n} coincident coarse faces {c} without a coincident source set of that '
                 'multiplicity at every corner, in one twin region')
+
+
+def chords_inside(store, tiles, require):
+    """The edges ``folds`` left pending, after every tile's arcs are derived. Each must be
+    the chord of a contracted arc that some descendant tile delivers, and stands for
+    that arc as the tile's own chords do: its faces on it correspond, one to one, to
+    source faces of the tile's leaves on every edge of every such arc."""
+    pending = store.__dict__.pop('chords_inside', [])
+    if not pending:
+        return
+    parent = {int(t['id']): (int(t['parent']['id']) if t.get('parent') is not None else None) for t in tiles}
+
+    def below(u, tid):
+        u = parent.get(u)
+        while u is not None:
+            store.work.charge()
+            if u == tid:
+                return True
+            u = parent.get(u)
+        return False
+    for tid, lo, hi, p, q, a, b, thirds, n, back in pending:
+        lower, upper = _key(a, b)
+        backed = False
+        for u, path in store.db.execute('SELECT tile,path FROM border_arcs WHERE a=? AND b=? ORDER BY tile',
+                                        (lower, upper)).fetchall():
+            store.work.charge()
+            if not below(u, tid):
+                continue
+            path = json.loads(path)
+            if path[0] != a:
+                path = path[::-1]
+            backed = _corresponds(store, lo, hi, p, q, path, thirds)
+            if not backed:
+                break
+        require(backed, 'interfaceWinding',
+                f'tile {tid}: coarse edge {p} -> {q} used {n}/{back} times, overlapping without '
+                'that descendant source multiplicity')
 
 
 class _UnionFind:
@@ -861,23 +922,39 @@ class Audit:
                 omitted.append(r)
         used = set()
         self.records = {}
-        for t in self.tiles:
-            if not t['children'] or not t['contents']:
-                continue
-            require(len(t['contents']) == 1, 'oracleDomain', f'tile {t["id"]}: D11 audit needs one coarse payload')
-            sha = hashlib.sha256(self.archive.read(t['contents'][0])).hexdigest()
-            r = by_sha.get(sha)
-            require(r is not None, 'borderAudit', f'tile {t["id"]}: no audit record for its payload')
+        # A quick tile (quick.py) has no border contract: no record is required, and its
+        # contract is never read. When one names its (single) payload it is bound to the tile
+        # as an ideal tile's is and gives only the tile's logical depth (`depths`), which
+        # proves how deep the leaves under a quick region are beside ideal tiles.
+        self.depth_records = {}
+        quick = {hashlib.sha256(self.archive.read(u)).hexdigest() for t in self.tiles if 'quick' in t
+                 for u in t['contents']}
+
+        def bind(t, r):
             row = r['tile']
             require((row['leafBegin'], row['leafEnd']) == (t['lo'], t['hi']), 'borderAudit',
                     f'tile {t["id"]}: audit leaf interval {row["leafBegin"]}..{row["leafEnd"]} != {t["lo"]}..{t["hi"]}')
             require(row['geometricError'] == t['g'], 'borderAudit',
                     f'tile {t["id"]}: audit G {row["geometricError"]} != published {t["g"]}')
             require(row['depth'] == r['contract']['depth'], 'borderAudit', f'tile {t["id"]}: contract depth')
+        for t in self.tiles:
+            if not t['children'] or not t['contents']:
+                continue
+            if 'quick' in t:
+                r = by_sha.get(hashlib.sha256(self.archive.read(t['contents'][0])).hexdigest())
+                if len(t['contents']) == 1 and r is not None:
+                    bind(t, r)
+                    self.depth_records[int(t['id'])] = r
+                continue
+            require(len(t['contents']) == 1, 'oracleDomain', f'tile {t["id"]}: D11 audit needs one coarse payload')
+            sha = hashlib.sha256(self.archive.read(t['contents'][0])).hexdigest()
+            r = by_sha.get(sha)
+            require(r is not None, 'borderAudit', f'tile {t["id"]}: no audit record for its payload')
+            bind(t, r)
             self.records[int(t['id'])] = r
             used.add(sha)
-        require(used == set(by_sha), 'borderAudit',
-                f'{len(set(by_sha) - used)} audit records name no delivered coarse payload')
+        require(used == set(by_sha) - quick, 'borderAudit',
+                f'{len(set(by_sha) - quick - used)} audit records name no delivered coarse payload')
         return omitted
 
     # -- per tile ------------------------------------------------------------
@@ -1020,7 +1097,7 @@ class Audit:
         return p
 
     def depths(self, omitted):
-        """Logical depth labels (coarse and omitted records), validated against every
+        """Logical depth labels (coarse records, quick tiles' records and omitted records), validated against every
         relation the delivered tree proves before any is used: cell siblings share
         one depth, and a labelled cell is strictly deeper than its labelled cell
         ancestors (a repeated chain payload excepted). Returns exact depths (labels,
@@ -1031,8 +1108,9 @@ class Audit:
         labels, source = {}, {}
         for t in tiles:
             tid = int(t['id'])
-            if tid in self.records:
-                labels[tid], source[tid] = self.records[tid]['contract']['depth'], id(self.records[tid])
+            record = self.records.get(tid) or self.depth_records.get(tid)
+            if record is not None:
+                labels[tid], source[tid] = record['contract']['depth'], id(record)
         # Omitted cells with one leaf interval form a chain: shallower cells first.
         claimed = collections.defaultdict(list)
         for r in omitted:
