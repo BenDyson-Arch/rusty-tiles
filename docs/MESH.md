@@ -637,7 +637,7 @@ how coarse tiles are built; leaves are byte for byte the same either way.
     cap.
   - **Declaration.** An archive with a fallback declares
     `asset.extras.rustyTiles.coarseMode = "ideal"` in `tileset.json`. An archive
-    whose ideal builds all succeed declares nothing and is unchanged.
+    whose ideal builds all succeed declares nothing.
   - **Diagnostics.** The run report's `quick` facts count the fallbacks by depth
     (`fallbacksByDepth`) and the quick tiles by reason (`reasons`: `mode`,
     `child` or `fallback`).
@@ -723,9 +723,10 @@ leaves.
 - **Omission.** A quick cell is omitted only if even vertex clustering cannot
   bring it under the cap, which no measured input has done. Its ancestors are
   then omitted too, in either mode.
-- **What it costs.** On the public measurements so far, quick omits no cell
-  where ideal omitted some, builds coarse levels several times faster, and adds
-  a few percent of archive bytes (skirts and canonical positions). Same-depth
+- **What it costs.** On the public measurements so far, quick builds coarse
+  levels several times faster than ideal mode, which runs the ideal build first
+  and falls back only where it fails, and adds a few percent of archive bytes
+  (skirts and canonical positions). Same-depth
   gaps between quick neighbours are a few pixels at their switch distance,
   covered by the skirts; ideal's are zero.
 - **Diagnostics.** The run report's `hlod_geometry` facts gain `quick`: quick
