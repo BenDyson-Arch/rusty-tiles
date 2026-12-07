@@ -1047,10 +1047,12 @@ pub(crate) fn p1_on(
     check: &(dyn Fn() -> Result<(), JobError> + Sync),
 ) -> Result<(Option<Built>, p1::Report), JobError> {
     let (proposal, report) = p1::attempt(tile, children, caps, contract, mapping, lattice, check)?;
+    let points = Points::of(children);
     Ok((
         proposal.map(|(stage, mut b)| {
             b.last_resort_stage = stage;
             b.staged = stage > 0;
+            points.pass(&mut b, *caps.last().unwrap());
             b
         }),
         report,
@@ -1109,6 +1111,13 @@ pub(crate) fn build_parent(
     p1: impl Into<p1::Run>,
 ) -> Result<Outcome, JobError> {
     let mut repeats = Repeats::new(reuse);
+    // Every proposal carries the children's point faces before it is assessed.
+    let points = Points::of(children);
+    let cap = *caps.last().unwrap();
+    let assess = &mut |b: &mut Built| {
+        points.pass(b, cap);
+        assess(b)
+    };
     let run = |r,
                seed,
                assess: &mut dyn FnMut(&mut Built) -> Result<bool, JobError>,
@@ -1280,10 +1289,108 @@ pub(crate) fn root_candidate(
             built.last_resort = true;
             built.last_resort_stage = 3;
             built.staged = true;
+            Points::of(children).pass(&mut built, cap);
             Ok(Some(built))
         }
         Err(e) if e.kind() == JobErrorKind::Unsupported => Ok(None),
         Err(e) => Err(e),
+    }
+}
+
+/// The children's point faces: faces whose corners weld onto fewer than three points and
+/// share no point with a face on three distinct points, once each (by their sorted points),
+/// in child order. `merge` drops them, so an ideal tile passes them through unchanged
+/// (`Points::pass`), as a quick tile does (`merge_with`): a point component keeps the
+/// degenerate face its leaf publishes, and its distance does not set G. A degenerate face
+/// touching the surface is not one: it goes wherever its surface goes.
+pub(crate) struct Points {
+    positions: Vec<[f32; 3]>,
+    ells: Vec<u8>,
+    faces: Vec<[u32; 3]>,
+}
+
+impl Points {
+    pub(crate) fn of(children: &[TileGeometry]) -> Points {
+        let mut points = Points {
+            positions: Vec::new(),
+            ells: Vec::new(),
+            faces: Vec::new(),
+        };
+        let degenerate = |k: [Key; 3]| k[0] == k[1] || k[1] == k[2] || k[0] == k[2];
+        let keys = |c: &TileGeometry, t: &[u32; 3]| t.map(|v| key(c.positions[v as usize]));
+        if !children
+            .iter()
+            .any(|c| c.triangles.iter().any(|t| degenerate(keys(c, t))))
+        {
+            return points;
+        }
+        let surface: HashSet<Key> = children
+            .iter()
+            .flat_map(|c| c.triangles.iter().map(move |t| keys(c, t)))
+            .filter(|k| !degenerate(*k))
+            .flatten()
+            .collect();
+        let mut index: HashMap<Key, u32> = HashMap::default();
+        let mut seen: HashSet<[Key; 3]> = HashSet::default();
+        for c in children {
+            for t in &c.triangles {
+                let k = keys(c, t);
+                if !degenerate(k) || k.iter().any(|k| surface.contains(k)) {
+                    continue;
+                }
+                let mut sorted = k;
+                sorted.sort_unstable();
+                if !seen.insert(sorted) {
+                    continue;
+                }
+                let face = std::array::from_fn(|i| {
+                    let v = t[i] as usize;
+                    let next = points.positions.len() as u32;
+                    let id = *index.entry(k[i]).or_insert(next);
+                    if id == next {
+                        points.positions.push(c.positions[v]);
+                        points.ells.push(c.ells[v]);
+                    } else {
+                        // A finer lattice still holds the point exactly (as `merge`).
+                        let ell = &mut points.ells[id as usize];
+                        *ell = (*ell).max(c.ells[v]);
+                    }
+                    id
+                });
+                points.faces.push(face);
+            }
+        }
+        points
+    }
+
+    /// Appends the point faces to an ideal proposal, as many as the cap leaves room for
+    /// (in order; S2 measures the rest). Their points are locked, so they publish at their
+    /// leaf-canonical decode, and the tile's single primitive carries them.
+    pub(crate) fn pass(&self, built: &mut Built, cap: usize) {
+        let room = cap.saturating_sub(built.geometry.triangles.len());
+        if self.faces.is_empty() || room == 0 {
+            return;
+        }
+        let g = &mut built.geometry;
+        let mut at: HashMap<Key, u32> = g
+            .positions
+            .iter()
+            .enumerate()
+            .map(|(i, p)| (key(*p), i as u32))
+            .collect();
+        for f in self.faces.iter().take(room) {
+            let t = f.map(|v| {
+                let v = v as usize;
+                *at.entry(key(self.positions[v])).or_insert_with(|| {
+                    g.positions.push(self.positions[v]);
+                    g.ells.push(self.ells[v]);
+                    built.locked.push(true);
+                    (g.positions.len() - 1) as u32
+                })
+            });
+            g.triangles.push(t);
+            g.representative.push(0);
+        }
     }
 }
 

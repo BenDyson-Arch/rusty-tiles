@@ -670,8 +670,9 @@ leaves.
   its surface exactly as for an ideal tile, against the same source, and is at
   least its children's. Every source face is measured, including faces of
   zero area. A face whose corners coincide (a point) is kept as the same
-  degenerate face the leaves publish, so it is represented and its distance
-  does not set G; where there are too many such components to keep, they are
+  degenerate face the leaves publish, as in an ideal tile
+  ([point components](#hierarchy-and-cracks)), so it is represented and its
+  distance does not set G; where there are too many such components to keep, they are
   stood in for with the small components, and a lost one far from the rest
   sets G for the tile and every ancestor. To find such data before baking,
   check `topology.components` and `topology.degenerate_triangles` in
@@ -795,6 +796,16 @@ leaves.
 - **Omission is not a resource refusal.** A budget, scratch or disk shortfall is
   still `resource_limit`, and an unreadable or unsupported source is still
   refused.
+- **Point components.** A source face whose corners weld onto one or two
+  points (a degenerate face, which leaves publish) and that shares no point
+  with a face on three distinct points is a point component. A coarse tile
+  keeps it as the same degenerate face, at its leaf-canonical position, so its
+  distance does not set the tile's G and every ancestor's. An ideal tile adds
+  as many as the cap leaves room for after its build, and S2 measures any it
+  could not keep. A degenerate face touching the surface goes with that
+  surface. Such a face is no surface: it adds no border point or edge, and
+  the drop counts and `validate` leave out faces with fewer than three
+  distinct corners.
 - **Coarse drops.** Outside stage 3, whole border-free components may drop
   under cap pressure; drops at or above child G go smallest first (bounding-box
   diagonal, then triangle count). Stage 3 lets border-free components and holes

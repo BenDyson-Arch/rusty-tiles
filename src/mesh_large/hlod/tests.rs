@@ -7571,11 +7571,12 @@ fn quick_cells_need_no_bounded_contract() {
     published_and_valid("quick without contracts", &dir, work.path());
 }
 
-/// A point component (a source face whose corners coincide) far from the rest: the quick
-/// tiles over it keep the same degenerate face the leaf publishes, so its distance does
-/// not set their G (S2 still measures it), and the archive validates.
+/// A point component (a source face whose corners coincide) and a line component (one
+/// whose corners weld onto two points) far from the rest: the coarse tiles over them keep
+/// the same degenerate faces the leaves publish, in quick mode and in ideal mode, so their
+/// distance does not set G (S2 still measures them), and the archive validates.
 #[test]
-fn a_far_point_component_does_not_set_quick_g() {
+fn far_point_and_line_components_do_not_set_coarse_g() {
     let work = tempfile::tempdir().unwrap();
     let mut source = sheet();
     // Three faces of one point each, 40 m above the sheet's far corner.
@@ -7584,22 +7585,83 @@ fn a_far_point_component_does_not_set_quick_g() {
         indices: (0..9).collect(),
         color: [0.5, 0.5, 0.5, 1.],
     });
+    // A collapsed face on two points, 40 m above the near corner.
+    source.push(Mesh {
+        positions: vec![[5., 40., 5.], [5., 40., 5.], [5., 41., 5.]],
+        indices: vec![0, 1, 2],
+        color: [0.5, 0.5, 0.5, 1.],
+    });
     let input = write_gltf(&work.path().join("src"), &source);
-    let dir = stage(
-        &input,
-        &work.path().join("quick"),
-        &Run {
-            coarse: CoarseMode::Quick,
-            ..Run::default()
-        },
-    )
-    .unwrap_or_else(|f| panic!("{}", f.error));
-    let worst = rows(&dir.join("proxies.jsonl"))
-        .iter()
-        .map(|r| r["constructionError"].as_f64().unwrap())
-        .fold(0., f64::max);
-    assert!(worst < 20., "a coarse tile's G reaches the point: {worst}");
-    published_and_valid("far point", &dir, work.path());
+    for (name, coarse) in [("quick", CoarseMode::Quick), ("ideal", CoarseMode::Ideal)] {
+        let dir = stage(
+            &input,
+            &work.path().join(name),
+            &Run {
+                coarse,
+                ..Run::default()
+            },
+        )
+        .unwrap_or_else(|f| panic!("{name}: {}", f.error));
+        let rows = rows(&dir.join("proxies.jsonl"));
+        if coarse == CoarseMode::Ideal {
+            assert!(rows.iter().all(|r| r["quick"].is_null()), "{name}");
+        }
+        let worst = rows
+            .iter()
+            .map(|r| r["constructionError"].as_f64().unwrap())
+            .fold(0., f64::max);
+        assert!(
+            worst < 20.,
+            "{name}: a coarse tile's G reaches the point: {worst}"
+        );
+        published_and_valid(name, &dir, work.path());
+    }
+}
+
+/// Tiny islands above a grid, each joined to it by a degenerate source triangle (a needle
+/// with a repeated corner, which leaves publish), with the ideal build refused at depth 3:
+/// the needles touch the surface, so no tile passes them through; the stalled cell and its
+/// ancestors fall back to quick, whose drops are counted over faces on three distinct
+/// points as the validator recounts them, and the mixed archive validates.
+#[test]
+fn islands_beside_degenerate_needles_validate_in_a_mixed_archive() {
+    let work = tempfile::tempdir().unwrap();
+    let mut source = grid(
+        (64, 64),
+        (0., 100.),
+        (0., 100.),
+        &|_, _| 0.,
+        [0.4, 0.5, 0.3, 1.],
+    );
+    let w = 65u32;
+    for i in (2..64).step_by(6) {
+        for j in (2..64).step_by(6) {
+            let g = i * w + j;
+            let p = source.positions[g as usize];
+            let base = source.positions.len() as u32;
+            source.positions.push([p[0] + 0.1, 0.01, p[2] + 0.1]);
+            source.positions.push([p[0] + 0.15, 0.01, p[2] + 0.1]);
+            source.positions.push([p[0] + 0.1, 0.01, p[2] + 0.15]);
+            source.indices.extend([base, base + 2, base + 1]);
+            source.indices.extend([g, g, base]);
+        }
+    }
+    let input = write_gltf(&work.path().join("src"), &[source]);
+    let run = Run {
+        leaf_triangles: 64,
+        cap: 100,
+        mutation: Mutation::KeepAt(3, false, 0),
+        budget: Some(4 << 30),
+        ..s2_run()
+    };
+    let dir =
+        stage(&input, &work.path().join("needles"), &run).unwrap_or_else(|f| panic!("{}", f.error));
+    let rows = rows(&dir.join("proxies.jsonl"));
+    let root = rows.iter().find(|r| r["depth"] == 0).expect("a root");
+    assert!(!root["quick"].is_null(), "{root}");
+    assert!(rows.iter().any(|r| r["quick"]["reason"] == "fallback"));
+    assert!(rows.iter().any(|r| r["quick"].is_null()));
+    published_and_valid("islands beside needles", &dir, work.path());
 }
 
 /// Ideal mode falls back to quick: where the ideal build omits cells (the sheet at cap 30
