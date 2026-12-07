@@ -7752,4 +7752,5 @@ fn ideal_mode_falls_back_to_quick_above_failed_cells() {
         }
     }
     assert!(!quick.is_empty());
+    published_and_valid("fallback", &fallback, work.path());
 }
